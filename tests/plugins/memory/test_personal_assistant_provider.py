@@ -34,11 +34,14 @@ class TestProviderInitialization:
     def test_provider_initializes_with_new_schema(self, provider):
         """Provider initializes and creates new schema tables."""
         assert provider._initialized is True
-        assert provider._profile is not None
+        # Provider now uses repositories instead of _profile
+        assert provider._user_repo is not None
+        assert provider._person_repo is not None
 
     def test_provider_creates_default_user(self, provider):
         """Provider creates a default user if none exists."""
-        assert provider._profile is not None
+        # Provider now uses repositories
+        assert provider._user_repo is not None
 
     def test_provider_loads_existing_data(self, temp_storage_path):
         """Provider loads existing data on second initialization."""
@@ -51,7 +54,8 @@ class TestProviderInitialization:
         # Second init should load existing data
         prov2 = PersonalAssistantProvider(_storage_path=str(temp_storage_path))
         prov2.initialize(session_id="test_session", locale="en")
-        assert prov2._profile is not None
+        # Provider now uses repositories
+        assert prov2._user_repo is not None
 
         prov1.shutdown()
         prov2.shutdown()

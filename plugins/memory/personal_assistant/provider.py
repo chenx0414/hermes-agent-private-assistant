@@ -19,7 +19,7 @@ from .i18n import (
 )
 from .learning import extract_facts_from_text, is_duplicate_content, infer_category_from_keywords
 from .profile import FactType, UserProfile
-from .store import ProfileStore
+from .sqlite_store import SQLiteStore
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +38,7 @@ class PersonalAssistantProvider(MemoryProvider):
 
     def __init__(self, storage_path: Optional[str] = None):
         self._storage_path = storage_path
-        self._store: Optional[ProfileStore] = None
+        self._store: Optional[SQLiteStore] = None
         self._profile: Optional[UserProfile] = None
         self._lock = threading.RLock()
         self._initialized = False
@@ -69,10 +69,10 @@ class PersonalAssistantProvider(MemoryProvider):
             if self._storage_path:
                 storage_path = Path(self._storage_path)
             else:
-                storage_path = storage_dir / "profile.json"
+                storage_path = storage_dir / "profile.db"
 
             storage_dir.mkdir(parents=True, exist_ok=True)
-            self._store = ProfileStore(storage_path)
+            self._store = SQLiteStore(storage_path)
             self._profile = self._store.load()
             self._profile.user_id = session_id
 

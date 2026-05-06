@@ -70,3 +70,13 @@ mini-swe-agent/
 result
 website/static/api/skills-index.json
 models-dev-upstream/
+
+# Personal assistant plugin
+plugins/memory/personal_assistant/__pycache__/
+
+# IDE
+.obsidian/
+
+# Code maps
+code-map.canvas
+code-structure-map.json

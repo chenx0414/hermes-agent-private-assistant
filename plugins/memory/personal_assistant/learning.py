@@ -1,0 +1,256 @@
+"""Learning module - extracts facts from conversation context."""
+
+from __future__ import annotations
+
+import re
+from typing import Optional
+
+from .profile import Fact, FactType
+
+
+# Patterns for explicit preference statements
+_PREFERENCE_PATTERNS = [
+    (re.compile(r"I (?:really |very |absolutely )?like\s+(.+?)(?:\.|$)", re.I), "preference"),
+    (re.compile(r"I (?:don't|do not|dislike|hate)\s+(.+?)(?:\.|$)", re.I), "preference"),
+    (re.compile(r"I (?:prefer|preference|preferring)\s+(.+?)(?:\.|$)", re.I), "preference"),
+    (re.compile(r"My (?:favorite|favourite)\s+is\s+(.+?)(?:\.|$)", re.I), "preference"),
+    (re.compile(r"I enjoy\s+(.+?)(?:\.|$)", re.I), "preference"),
+    (re.compile(r"I love\s+(.+?)(?:\.|$)", re.I), "preference"),
+    (re.compile(r"我不(.+?)(?:。|$)", re.I), "preference"),
+    (re.compile(r"我喜欢(.+?)(?:。|$)", re.I), "preference"),
+    (re.compile(r"我偏好(.+?)(?:。|$)", re.I), "preference"),
+    (re.compile(r"我比较喜欢(.+?)(?:。|$)", re.I), "preference"),
+]
+
+# Patterns for project/task mentions
+_PROJECT_PATTERNS = [
+    (re.compile(r"(?:working on|working on a|building|building a|developing|creating)\s+(.+?)(?:\.|$)", re.I), "project"),
+    (re.compile(r"(?:project|task|todo)\s*[:\-]?\s*(.+?)(?:\.|$)", re.I), "project"),
+    (re.compile(r"(?:implementing|implement|debugging|testing)\s+(.+?)(?:\.|$)", re.I), "project"),
+    (re.compile(r"在做(.+?)(?:项目|任务)(?:。|$)", re.I), "project"),
+    (re.compile(r"开发(.+?)(?:。|$)", re.I), "project"),
+]
+
+# Patterns for health mentions
+_HEALTH_PATTERNS = [
+    (re.compile(r"(?:I've|I have|I'm having|having)\s+(?:a\s+)?(.+?)(?:headache|pain|ache|flu|cold|fever)", re.I), "health"),
+    (re.compile(r"(?:feel|feeling)\s+(?:sick|tired|exhausted|drained|sore)", re.I), "health"),
+    (re.compile(r"(?:my|My)\s+(?:head|back|stomach|leg|arm|hand|foot)\s+(?:hurts|is\s+sore)", re.I), "health"),
+    (re.compile(r"头疼|头痛|发烧|感冒|不舒服|疲劳|累", re.I), "health"),
+]
+
+# Patterns for habit/repeated behavior
+_HABIT_PATTERNS = [
+    (re.compile(r"(?:usually|typically|always|often|every\s+(?:morning|day|week))\s+(.+?)(?:\.|$)", re.I), "habit"),
+    (re.compile(r"(?:I go|I run|I walk|I swim|I exercise)\s+(?:\w+\s+){1,5}(?:in the|morning|evening|at\s+\d)", re.I), "habit"),
+    (re.compile(r"每天|每周|早上|晚上|经常|习惯", re.I), "habit"),
+]
+
+# Patterns for skill/experience statements
+_SKILL_PATTERNS = [
+    (re.compile(r"(?:I have\s+)?(?:\d+\s+(?:years?|months?)\s+of\s+)?(?:experience|exp)\s+(?:in|with|as)\s+(.+?)(?:\s+and|\.|$)", re.I), "skill"),
+    (re.compile(r"(?:I'm|I am)\s+(?:a\s+)?(?:senior|junior|lead|expert|proficient)\s+(?:.+?\s+)?(?:developer|engineer|designer|manager)", re.I), "skill"),
+    (re.compile(r"(?:skilled|experienced|proficient)\s+in\s+(.+?)(?:\.|$)", re.I), "skill"),
+    (re.compile(r"(?:certified|accredited)\s+(?:in|as)\s+(.+?)(?:\.|$)", re.I), "skill"),
+    (re.compile(r"我有(.+?)(?:经验|开发|设计|管理)(?:。|$)", re.I), "skill"),
+    (re.compile(r"(.+?)开发经验(.+?年|.+?月)", re.I), "skill"),
+]
+
+# Patterns for contact info
+_CONTACT_PATTERNS = [
+    (re.compile(r"(?:my\s+)?(?:email|e-mail)\s+is\s+([^\s@]+@[^\s@]+\.[^\s@]+)", re.I), "contact"),
+    (re.compile(r"(?:my\s+)?phone\s+(?:number\s+)?is\s+([\d\-\(\)\+\s]{7,})", re.I), "contact"),
+    (re.compile(r"(?:my\s+)?(?:wechat|微信|whatsapp|telegram)\s+is\s+([^\s,;]+)", re.I), "contact"),
+    (re.compile(r"(?:my\s+)?(?:github|gitlab|bitbucket)\s+is\s+([^\s,;]+)", re.I), "contact"),
+    (re.compile(r"我的邮箱是([^\s@]+@[^\s@]+\.[^\s@]+)", re.I), "contact"),
+    (re.compile(r"我的电话是([\d\-\(\)\+\s]{7,})", re.I), "contact"),
+]
+
+# Patterns for goals and plans
+_GOAL_PATTERNS = [
+    (re.compile(r"(?:I'm|I am)\s+(?:planning|going|thinking)\s+to\s+(.+?)(?:\.|$)", re.I), "goal"),
+    (re.compile(r"(?:my\s+)?(?:goal|target|objective)\s+is\s+(?:to\s+)?(.+?)(?:\.|$)", re.I), "goal"),
+    (re.compile(r"(?:I|I'm)\s+(?:want|wish|hope)\s+to\s+(.+?)(?:\.|$)", re.I), "goal"),
+    (re.compile(r"(?:in\s+)?(?:the\s+)?(?:future|soon|later)\s+I\s+want\s+to\s+(.+?)(?:\.|$)", re.I), "goal"),
+    (re.compile(r"我打算(.+?)(?:。|$)", re.I), "goal"),
+    (re.compile(r"我的目标是(.+?)(?:。|$)", re.I), "goal"),
+    (re.compile(r"我想(.+?)(?:。|$)", re.I), "goal"),
+]
+
+# Patterns for relationships
+_RELATIONSHIP_PATTERNS = [
+    (re.compile(r"(?:I work with|working with|collaborate with)\s+([A-Z][a-z]+)(?:\s+on|\s+in|\s+as|\s+at|,|\.|$)", re.I), "relationship"),
+    (re.compile(r"(?:my|the)\s+(?:wife|husband|son|daughter|father|mother|brother|sister|manager|coach|mentor|partner)\s+is\s+([A-Z][a-z]+)", re.I), "relationship"),
+    (re.compile(r"(?:I'm|I am)\s+(?:married|engaged|partnered)\s+to\s+([A-Z][a-z]+)", re.I), "relationship"),
+    (re.compile(r"(?:my|the)\s+(?:boss|colleague|team lead|teammate)\s+is\s+([A-Z][a-z]+)", re.I), "relationship"),
+]
+
+# Keywords for category inference
+_CATEGORY_KEYWORDS = {
+    FactType.PROJECT: ["project", "api", "building", "developing", "implementing", "coding", "bug", "feature", "release", "sprint", "任务", "项目", "开发", "代码"],
+    FactType.HEALTH: ["headache", "pain", "tired", "sick", "doctor", "medicine", "sleep", "head", "头疼", "健康", "医生"],
+    FactType.HABIT: ["morning", "every day", "usually", "routine", "habit", "exercise", "run", "gym", "每天", "习惯", "早上"],
+    FactType.PREFERENCE: ["like", "prefer", "favorite", "love", "enjoy", "讨厌", "喜欢", "偏好"],
+    FactType.SKILL: ["skill", "experience", "know", "expert", "proficient", "certified", "技能", "经验"],
+    FactType.GOAL: ["goal", "target", "achieve", "learn", "plan", "want to", "打算", "目标", "计划"],
+}
+
+
+def extract_facts_from_text(
+    text: str,
+    turn_number: int = 0,
+    locale: str = "en",
+) -> list[dict]:
+    """Extract facts from conversation text.
+
+    Returns list of dicts with keys: content, category, tags, trust_score, source_turn
+    """
+    facts = []
+    text_lower = text.lower()
+
+    # Check explicit patterns first
+    for pattern, category in _PREFERENCE_PATTERNS:
+        for match in pattern.finditer(text):
+            content = match.group(1).strip()
+            if len(content) > 2:
+                facts.append({
+                    "content": _make_bilingual_content(content, locale),
+                    "category": FactType.PREFERENCE,
+                    "tags": ["extracted", "explicit"],
+                    "trust_score": 0.9,
+                    "source_turn": turn_number,
+                })
+
+    for pattern, category in _PROJECT_PATTERNS:
+        for match in pattern.finditer(text):
+            content = match.group(1).strip()
+            if len(content) > 2:
+                facts.append({
+                    "content": _make_bilingual_content(content, locale),
+                    "category": FactType.PROJECT,
+                    "tags": ["extracted", "explicit"],
+                    "trust_score": 0.8,
+                    "source_turn": turn_number,
+                })
+
+    for pattern, category in _HEALTH_PATTERNS:
+        for match in pattern.finditer(text):
+            facts.append({
+                "content": _make_bilingual_content(text[match.start():match.end()], locale),
+                "category": FactType.HEALTH,
+                "tags": ["extracted", "health"],
+                "trust_score": 0.7,
+                "source_turn": turn_number,
+            })
+
+    for pattern, category in _SKILL_PATTERNS:
+        for match in pattern.finditer(text):
+            content = match.group(1).strip() if match.groups() else match.group(0).strip()
+            if len(content) > 2:
+                facts.append({
+                    "content": _make_bilingual_content(content, locale),
+                    "category": FactType.SKILL,
+                    "tags": ["extracted", "explicit"],
+                    "trust_score": 0.8,
+                    "source_turn": turn_number,
+                })
+
+    for pattern, category in _CONTACT_PATTERNS:
+        for match in pattern.finditer(text):
+            content = match.group(1).strip() if match.groups() else match.group(0).strip()
+            if len(content) > 2:
+                facts.append({
+                    "content": _make_bilingual_content(content, locale),
+                    "category": FactType.CONTACT,
+                    "tags": ["extracted", "explicit"],
+                    "trust_score": 0.9,
+                    "source_turn": turn_number,
+                })
+
+    for pattern, category in _GOAL_PATTERNS:
+        for match in pattern.finditer(text):
+            content = match.group(1).strip() if match.groups() else match.group(0).strip()
+            if len(content) > 2:
+                facts.append({
+                    "content": _make_bilingual_content(content, locale),
+                    "category": FactType.GOAL,
+                    "tags": ["extracted", "explicit"],
+                    "trust_score": 0.7,
+                    "source_turn": turn_number,
+                })
+
+    for pattern, category in _RELATIONSHIP_PATTERNS:
+        for match in pattern.finditer(text):
+            content = match.group(1).strip() if match.groups() else match.group(0).strip()
+            if len(content) > 2:
+                facts.append({
+                    "content": _make_bilingual_content(content, locale),
+                    "category": FactType.RELATIONSHIP,
+                    "tags": ["extracted", "explicit"],
+                    "trust_score": 0.7,
+                    "source_turn": turn_number,
+                })
+
+    # Infer category from keywords if no explicit pattern matched
+    if not facts:
+        inferred = infer_category_from_keywords(text_lower)
+        if inferred:
+            facts.append({
+                "content": _make_bilingual_content(text.strip(), locale),
+                "category": inferred,
+                "tags": ["inferred"],
+                "trust_score": 0.5,
+                "source_turn": turn_number,
+            })
+
+    return facts
+
+
+def _make_bilingual_content(text: str, locale: str) -> dict[str, str]:
+    """Create bilingual content dict."""
+    return {"en": text, "zh": text}
+
+
+def infer_category_from_keywords(text: str) -> Optional[FactType]:
+    """Infer category from keyword matching."""
+    scores: dict[FactType, float] = {}
+
+    for category, keywords in _CATEGORY_KEYWORDS.items():
+        score = sum(1 for kw in keywords if kw.lower() in text)
+        if score > 0:
+            scores[category] = score / len(keywords)
+
+    if not scores:
+        return None
+
+    return max(scores, key=scores.get)
+
+
+def is_duplicate_content(new_content: str, existing_facts: list[Fact], threshold: float = 0.8) -> bool:
+    """Check if content is similar to an existing fact (simple substring + keyword matching)."""
+    new_lower = new_content.lower()
+
+    for fact in existing_facts:
+        if not fact.is_active:
+            continue
+
+        existing_en = fact.content.get("en", "").lower()
+        existing_zh = fact.content.get("zh", "").lower()
+
+        # Exact match
+        if new_lower == existing_en or new_lower == existing_zh:
+            return True
+
+        # Substring match
+        if len(new_lower) > 5 and (new_lower in existing_en or existing_en in new_lower):
+            return True
+
+        # Keyword overlap - only for longer content with very high overlap (>90%)
+        new_words = set(re.findall(r'\w+', new_lower))
+        existing_words = set(re.findall(r'\w+', existing_en + existing_zh))
+        overlap = len(new_words & existing_words)
+        # Only flag as duplicate if 90%+ word overlap AND content is reasonably long
+        if len(new_words) >= 5 and overlap / max(len(new_words), 1) > 0.9:
+            return True
+
+    return False

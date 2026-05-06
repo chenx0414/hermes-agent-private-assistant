@@ -1,0 +1,8 @@
+name: personal_assistant
+version: 0.1.0
+description:
+  en: "Bilingual personal assistant memory — stores and retrieves facts about the user in Chinese and English."
+  zh: "双语个人助理记忆 — 以中英文存储和检索关于用户的事实。"
+entry: __init__.py:register
+memory_provider: true
+config: []

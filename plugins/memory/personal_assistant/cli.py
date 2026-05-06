@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from plugins.memory import load_memory_provider
+from plugins.memory.personal_assistant.category_mapper import normalize_category
 
 
 def register_cli(subparsers) -> None:
@@ -111,7 +112,8 @@ def get_locale_from_args(args) -> str:
 
 def _handle_list(provider, args) -> None:
     """Handle memory list command."""
-    category = getattr(args, "category", None)
+    category_input = getattr(args, "category", None)
+    category = normalize_category(category_input) if category_input else None
     locale = get_locale_from_args(args)
 
     if category:
@@ -149,7 +151,7 @@ def _handle_add(provider, args) -> None:
     """Handle memory add command."""
     content_en = getattr(args, "en", "")
     content_zh = getattr(args, "zh", "") or content_en
-    category = getattr(args, "category", "general")
+    category = normalize_category(getattr(args, "category", "general"))
     tags_str = getattr(args, "tags", "")
     tags = [t.strip() for t in tags_str.split(",")] if tags_str else []
 

@@ -41,3 +41,22 @@ def category_code_to_fact_type(code: str) -> FactType:
         "health": FactType.HEALTH,
     }
     return REVERSE_MAPPING.get(code, FactType.GENERAL)
+
+
+def normalize_category(category_str: str) -> str:
+    """Normalize a category string to a category code.
+
+    Handles both old FactType values (e.g., 'preference') and new category codes
+    (e.g., 'interest'). Returns the category code string.
+    """
+    # First check if it's already a category code
+    if category_str in FACT_TYPE_TO_CATEGORY_CODE.values():
+        return category_str
+
+    # Try as FactType value
+    try:
+        fact_type = FactType(category_str)
+        return fact_type_to_category_code(fact_type)
+    except ValueError:
+        # Unknown category, return as-is
+        return category_str

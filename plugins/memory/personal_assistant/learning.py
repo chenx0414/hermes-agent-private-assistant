@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+from .category_mapper import fact_type_to_category_code
 from .profile import Fact, FactType
 
 
@@ -115,7 +116,7 @@ def extract_facts_from_text(
             if len(content) > 2:
                 facts.append({
                     "content": _make_bilingual_content(content, locale),
-                    "category": FactType.PREFERENCE,
+                    "category": fact_type_to_category_code(FactType.PREFERENCE),
                     "tags": ["extracted", "explicit"],
                     "trust_score": 0.9,
                     "source_turn": turn_number,
@@ -127,7 +128,7 @@ def extract_facts_from_text(
             if len(content) > 2:
                 facts.append({
                     "content": _make_bilingual_content(content, locale),
-                    "category": FactType.PROJECT,
+                    "category": fact_type_to_category_code(FactType.PROJECT),
                     "tags": ["extracted", "explicit"],
                     "trust_score": 0.8,
                     "source_turn": turn_number,
@@ -137,7 +138,7 @@ def extract_facts_from_text(
         for match in pattern.finditer(text):
             facts.append({
                 "content": _make_bilingual_content(text[match.start():match.end()], locale),
-                "category": FactType.HEALTH,
+                "category": fact_type_to_category_code(FactType.HEALTH),
                 "tags": ["extracted", "health"],
                 "trust_score": 0.7,
                 "source_turn": turn_number,
@@ -149,7 +150,7 @@ def extract_facts_from_text(
             if len(content) > 2:
                 facts.append({
                     "content": _make_bilingual_content(content, locale),
-                    "category": FactType.SKILL,
+                    "category": fact_type_to_category_code(FactType.SKILL),
                     "tags": ["extracted", "explicit"],
                     "trust_score": 0.8,
                     "source_turn": turn_number,
@@ -161,7 +162,7 @@ def extract_facts_from_text(
             if len(content) > 2:
                 facts.append({
                     "content": _make_bilingual_content(content, locale),
-                    "category": FactType.CONTACT,
+                    "category": fact_type_to_category_code(FactType.CONTACT),
                     "tags": ["extracted", "explicit"],
                     "trust_score": 0.9,
                     "source_turn": turn_number,
@@ -173,7 +174,7 @@ def extract_facts_from_text(
             if len(content) > 2:
                 facts.append({
                     "content": _make_bilingual_content(content, locale),
-                    "category": FactType.GOAL,
+                    "category": fact_type_to_category_code(FactType.GOAL),
                     "tags": ["extracted", "explicit"],
                     "trust_score": 0.7,
                     "source_turn": turn_number,
@@ -185,7 +186,7 @@ def extract_facts_from_text(
             if len(content) > 2:
                 facts.append({
                     "content": _make_bilingual_content(content, locale),
-                    "category": FactType.RELATIONSHIP,
+                    "category": fact_type_to_category_code(FactType.RELATIONSHIP),
                     "tags": ["extracted", "explicit"],
                     "trust_score": 0.7,
                     "source_turn": turn_number,
@@ -197,7 +198,7 @@ def extract_facts_from_text(
         if inferred:
             facts.append({
                 "content": _make_bilingual_content(text.strip(), locale),
-                "category": inferred,
+                "category": fact_type_to_category_code(inferred),
                 "tags": ["inferred"],
                 "trust_score": 0.5,
                 "source_turn": turn_number,

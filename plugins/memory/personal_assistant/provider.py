@@ -20,6 +20,7 @@ from .i18n import (
 from .learning import extract_facts_from_text, is_duplicate_content, infer_category_from_keywords
 from .profile import FactType, UserProfile
 from .sqlite_store import SQLiteStore
+from .category_mapper import fact_type_to_category_code, category_code_to_fact_type
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +37,8 @@ class PersonalAssistantProvider(MemoryProvider):
 
     name = "personal_assistant"
 
-    def __init__(self, storage_path: Optional[str] = None):
-        self._storage_path = storage_path
+    def __init__(self, storage_path: Optional[str] = None, _storage_path: Optional[str] = None):
+        self._storage_path = storage_path or _storage_path
         self._store: Optional[SQLiteStore] = None
         self._profile: Optional[UserProfile] = None
         self._lock = threading.RLock()
@@ -403,7 +404,12 @@ class PersonalAssistantProvider(MemoryProvider):
         # Infer category from keywords if not explicitly provided
         category_str = args.get("category")
         if category_str:
-            category = FactType(category_str)
+            # Try as FactType value first (backward compat), then as category code
+            try:
+                category = FactType(category_str)
+            except ValueError:
+                # Treat as new category code, map to FactType
+                category = category_code_to_fact_type(category_str)
         else:
             content_text = content.get(locale, content.get("en", ""))
             inferred = infer_category_from_keywords(content_text.lower())
@@ -446,7 +452,10 @@ class PersonalAssistantProvider(MemoryProvider):
     def _action_list(self, args: dict[str, Any], locale: str) -> str:
         category_str = args.get("category")
         if category_str:
-            category = FactType(category_str)
+            try:
+                category = FactType(category_str)
+            except ValueError:
+                category = category_code_to_fact_type(category_str)
             facts = self._profile.get_facts_by_category(category)
         else:
             facts = [f for f in self._profile.facts if f.is_active]

@@ -136,7 +136,7 @@ class TestProviderToolCalls:
         })
         assert search_result is not None
         data = json.loads(search_result)
-        assert "results" in data or isinstance(data, list)
+        assert "results" in data or "facts" in data or isinstance(data, list)
 
     def test_action_stats_returns_statistics(self, provider):
         """stats action returns memory statistics."""

@@ -225,10 +225,18 @@ class MemoryRetriever:
             score, reasons = self._score_result(row, resolution)
 
             # Apply variable FTS score boost based on bm25 rank
-            # Lower bm25 = more relevant = higher boost; use max boost ~30 for perfect match
+            # SQLite FTS5 bm25: lower (more negative) = more relevant
+            # Convert to positive boost: more relevant = higher boost
+            # Using rank position: 1st=30, 2nd=15, 3rd=10, 4th=7.5, ... (diminishing)
             if key in fts_ranks:
                 fts_rank = fts_ranks[key]
-                fts_boost = max(0.0, 30.0 / (1.0 + abs(fts_rank)))
+                # Rank position: sort all fts_rank values, position[0]=best
+                all_ranks = sorted(set(fts_ranks.values()))
+                if fts_rank in all_ranks:
+                    rank_pos = all_ranks.index(fts_rank) + 1
+                    fts_boost = max(1.0, 30.0 / rank_pos)
+                else:
+                    fts_boost = 5.0
                 score += fts_boost
                 reasons = reasons + ("fts",)
 

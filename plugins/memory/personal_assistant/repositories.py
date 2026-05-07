@@ -928,6 +928,16 @@ class PersonAliasRepository:
 
     def __init__(self, conn: Any) -> None:
         self.conn = conn
+        self._alias_table_cached: bool | None = None
+
+    def _has_table(self) -> bool:
+        """Check if person_aliases table exists (graceful degradation)."""
+        if self._alias_table_cached is None:
+            cursor = self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='person_aliases'"
+            )
+            self._alias_table_cached = cursor.fetchone() is not None
+        return self._alias_table_cached
 
     def create(
         self,
@@ -1036,7 +1046,11 @@ class PersonAliasRepository:
         """Find all aliases matching the given normalized alias for an owner.
 
         Returns list of alias records (potentially multiple persons).
+        Gracefully returns empty list if table does not exist.
         """
+        if not self._has_table():
+            return []
+
         alias_norm = normalize_alias(alias)
         if active_only:
             cursor = self.conn.execute(
@@ -1069,7 +1083,9 @@ class PersonAliasRepository:
         *,
         active_only: bool = True,
     ) -> list[dict]:
-        """List all aliases for a person."""
+        """List all aliases for a person. Returns empty list if table does not exist."""
+        if not self._has_table():
+            return []
         if active_only:
             cursor = self.conn.execute(
                 """
@@ -1101,7 +1117,12 @@ class PersonAliasRepository:
         *,
         active_only: bool = True,
     ) -> list[dict]:
-        """List all aliases of alias_type=relation for a given relation_type."""
+        """List all aliases of alias_type=relation for a given relation_type.
+
+        Returns empty list if table does not exist.
+        """
+        if not self._has_table():
+            return []
         if active_only:
             cursor = self.conn.execute(
                 """

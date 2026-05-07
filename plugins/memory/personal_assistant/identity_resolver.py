@@ -24,34 +24,61 @@ PRIMARY_PERSON_KEYWORDS = {
 
 # Mapping of relationship expressions to relation_type
 RELATION_TYPE_MAP = {
+    # Romantic partner (singleton)
     "女朋友": "romantic_partner",
     "男朋友": "romantic_partner",
     "伴侣": "romantic_partner",
+    "对象": "romantic_partner",
     "老公": "romantic_partner",
     "老婆": "romantic_partner",
     "先生": "romantic_partner",
     "太太": "romantic_partner",
+    "partner": "romantic_partner",
+    "girlfriend": "romantic_partner",
+    "boyfriend": "romantic_partner",
+    "wife": "romantic_partner",
+    "husband": "romantic_partner",
+    # Friend (many)
     "朋友": "friend",
     "好友": "friend",
     "闺蜜": "friend",
     "兄弟": "friend",
+    "pal": "friend",
+    "friend": "friend",
+    "buds": "friend",
+    # Family (many)
     "妈妈": "family",
     "爸爸": "family",
     "父亲": "family",
     "母亲": "family",
     "家人": "family",
     "亲戚": "family",
+    "family": "family",
+    "mom": "family",
+    "dad": "family",
+    # Colleague (many)
     "同事": "colleague",
     "老板": "colleague",
     "上司": "colleague",
     "下属": "colleague",
     "客户": "colleague",
+    "co-worker": "colleague",
+    "coworker": "colleague",
+    "colleague": "colleague",
+    "boss": "colleague",
+    # Mentor (many)
     "导师": "mentor",
     "老师": "mentor",
+    "mentor": "mentor",
+    # Mentee (many)
     "学生": "mentee",
     "徒弟": "mentee",
+    "mentee": "mentee",
+    "student": "mentee",
+    # Acquaintance (many)
     "认识的人": "acquaintance",
     "网友": "acquaintance",
+    "acquaintance": "acquaintance",
 }
 
 

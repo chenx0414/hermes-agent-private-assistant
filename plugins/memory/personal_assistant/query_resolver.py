@@ -357,15 +357,22 @@ class MemoryQueryResolver:
     ) -> tuple[str | None, str | None]:
         """Find relation reference (e.g., "女朋友", "同事") in query.
 
+        Uses word-boundary matching for English keywords to avoid substring matches
+        (e.g., 'partner' in 'romantic_partner'). Chinese keywords use substring matching
+        which is safe because CJK characters don't span ASCII word boundaries.
+
         Returns tuple of (original_reference_text, relation_type) or (None, None).
         """
         for relation_expr, rel_type in RELATION_TYPE_MAP.items():
-            # Check in original text for Chinese, normalized for English
-            if relation_expr in original:
-                # Return original text that matched
-                return (relation_expr, rel_type)
-            if relation_expr.lower() in normalized:
-                return (relation_expr, rel_type)
+            if relation_expr.lower().isascii():
+                # English keyword: use word-boundary regex to avoid substring matches
+                pattern = r'\b' + re.escape(relation_expr.lower()) + r'\b'
+                if re.search(pattern, normalized):
+                    return (relation_expr, rel_type)
+            else:
+                # Chinese keyword: substring match is safe for CJK
+                if relation_expr in original or relation_expr.lower() in normalized:
+                    return (relation_expr, rel_type)
         return (None, None)
 
     def _extract_name_reference(self, normalized: str, original: str) -> str | None:

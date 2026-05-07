@@ -819,13 +819,14 @@ class PersonalAssistantProvider(MemoryProvider):
         input_text = content.get("en", "") or content.get("zh", "")
 
         # Build extracted_fact from optional person_name and relation
-        extracted_fact = None
         person_name = args.get("person_name")
         relation = args.get("relation")
-        if person_name or relation:
+        extracted_fact = None
+        if person_name or relation or category_code == "relationship":
             extracted_fact = {
                 "person_name": person_name,
                 "relation": relation,
+                "category": category_code,
             }
 
         result = self._save_fact_via_repositories(

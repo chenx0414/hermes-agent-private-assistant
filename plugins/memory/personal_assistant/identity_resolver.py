@@ -87,7 +87,7 @@ class IdentityResolution:
     """Result of resolving subject person identity.
 
     Attributes:
-        owner_user_id: The owner user's ID
+        owner_user_id: The owner's user ID
         subject_person_id: The resolved subject person's ID (None if needs_clarification or new person)
         related_person_id: Optional related person ID (for relationship memories)
         needs_clarification: Whether we need to ask user for more info
@@ -96,6 +96,7 @@ class IdentityResolution:
         person_name: The person's display name if a new person needs to be created
         person_reference: The original reference used (e.g., "女朋友") for lookup
         reason: Human-readable reason for this resolution
+        alias_candidates: Ambiguous alias candidates for clarification (list of {id, display_name})
     """
 
     owner_user_id: int
@@ -107,6 +108,7 @@ class IdentityResolution:
     person_name: str | None
     person_reference: str | None
     reason: str
+    alias_candidates: tuple = ()
 
 
 class IdentityResolver:
@@ -182,6 +184,23 @@ class IdentityResolver:
                     person_name=None,
                     person_reference=person_name,
                     reason=f"Reused existing person: {person_name}",
+                )
+
+            # person_name was given but _find_person_by_reference returned None.
+            # Check if it's an ambiguous alias (not "not found") before treating as new person.
+            ambiguous_candidates = self._get_ambiguous_alias_candidates(owner_user_id, person_name)
+            if ambiguous_candidates:
+                return IdentityResolution(
+                    owner_user_id=owner_user_id,
+                    subject_person_id=None,
+                    related_person_id=None,
+                    needs_clarification=True,
+                    clarification_prompt=f'"{person_name}" could refer to multiple people. Which one?',
+                    relation_type=None,
+                    person_name=person_name,
+                    person_reference=person_name,
+                    reason=f"Ambiguous alias '{person_name}' - needs clarification",
+                    alias_candidates=tuple(ambiguous_candidates),
                 )
 
         # New person detected - check if we have enough info
@@ -340,6 +359,23 @@ class IdentityResolver:
                 return related_persons[0]
 
         return None
+
+    def _get_ambiguous_alias_candidates(
+        self, owner_user_id: int, reference: str
+    ) -> list[dict]:
+        """Check if reference is an ambiguous alias and return candidates.
+
+        Returns list of {id, display_name} if ambiguous, empty list otherwise.
+        """
+        from .alias_resolver import PersonAliasResolver
+        alias_resolver = PersonAliasResolver(self.conn)
+        result = alias_resolver.resolve_reference(owner_user_id, reference, allow_group=False)
+        if result.status == "ambiguous" and result.candidates:
+            return [
+                {"id": c.person_id, "display_name": c.display_name}
+                for c in result.candidates
+            ]
+        return []
 
     def _map_relation_type(self, relation: str) -> str | None:
         """Map a relation expression to a relation_type."""

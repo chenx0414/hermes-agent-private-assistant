@@ -442,6 +442,7 @@ class PersonalAssistantProvider(MemoryProvider):
                 "success": False,
                 "needs_clarification": True,
                 "clarification_prompt": resolution.clarification_prompt,
+                "candidates": resolution.alias_candidates,
             }
 
         # Determine subject_person_id
@@ -1022,6 +1023,7 @@ class PersonalAssistantProvider(MemoryProvider):
                 "success": False,
                 "needs_clarification": True,
                 "clarification_prompt": result["clarification_prompt"],
+                "candidates": result.get("candidates", []),
             })
 
         return json.dumps({"success": True, "fact_id": result["fact_id"]})

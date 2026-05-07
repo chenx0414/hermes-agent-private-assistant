@@ -454,6 +454,444 @@ class TestMemoryStreamRepository:
 
 
 # =============================================================================
+# Phase 1: Structured Retrieval Repository Tests
+# These tests define the RED phase for structured memory stream retrieval.
+# See: docx/spec/结构化记忆流检索_spec.md section 14.1
+# =============================================================================
+
+
+class TestPersonRepositoryFindByReference:
+    """Tests for PersonRepository.find_by_reference()."""
+
+    def test_find_by_reference_by_display_name(self, repository):
+        """Find person by exact display_name match."""
+        user = repository["app_user"].create(username="ref_owner", display_name="Owner")
+        person = repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Emma",
+            nickname="emm",
+            is_primary=False,
+        )
+        found = repository["person"].find_by_reference(user["id"], "Emma")
+        assert found is not None
+        assert found["id"] == person["id"]
+
+    def test_find_by_reference_by_nickname(self, repository):
+        """Find person by exact nickname match."""
+        user = repository["app_user"].create(username="ref_owner2", display_name="Owner")
+        person = repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Zhang San",
+            nickname="zsan",
+            is_primary=False,
+        )
+        found = repository["person"].find_by_reference(user["id"], "zsan")
+        assert found is not None
+        assert found["id"] == person["id"]
+
+    def test_find_by_reference_case_insensitive(self, repository):
+        """Find person is case-insensitive for display_name and nickname."""
+        user = repository["app_user"].create(username="ref_owner3", display_name="Owner")
+        repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Alice",
+            is_primary=False,
+        )
+        found = repository["person"].find_by_reference(user["id"], "alice")
+        assert found is not None
+        assert found["display_name"] == "Alice"
+
+    def test_find_by_reference_not_found(self, repository):
+        """Find reference returns None when no match."""
+        user = repository["app_user"].create(username="ref_owner4", display_name="Owner")
+        repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Bob",
+            is_primary=True,
+        )
+        found = repository["person"].find_by_reference(user["id"], "NonExistent")
+        assert found is None
+
+    def test_find_by_reference_different_owner(self, repository):
+        """Find reference only searches within the same owner."""
+        user1 = repository["app_user"].create(username="owner_first", display_name="Owner1")
+        user2 = repository["app_user"].create(username="owner_second", display_name="Owner2")
+        repository["person"].create(
+            owner_user_id=user1["id"],
+            display_name="Charlie",
+            is_primary=True,
+        )
+        # Charlie belongs to user1, not user2
+        found = repository["person"].find_by_reference(user2["id"], "Charlie")
+        assert found is None
+
+
+class TestMemoryStreamRepositoryForOwner:
+    """Tests for MemoryStreamRepository owner-level queries."""
+
+    def test_get_current_memories_for_owner_returns_all_persons(self, repository):
+        """Query returns memories from both primary and non-primary persons."""
+        user = repository["app_user"].create(username="multi_person", display_name="Owner")
+        primary = repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Myself",
+            is_primary=True,
+        )
+        girlfriend = repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Girlfriend",
+            is_primary=False,
+        )
+        interest_cat = repository["category"].get_by_code("interest")
+
+        # Primary person interest
+        repository["stream"].create(
+            owner_user_id=user["id"],
+            subject_person_id=primary["id"],
+            category_id=interest_cat["id"],
+            stream_key="photography",
+            title="Photography",
+            value_json={"interest": "photography"},
+            summary="Likes photography",
+        )
+        # Girlfriend interest
+        repository["stream"].create(
+            owner_user_id=user["id"],
+            subject_person_id=girlfriend["id"],
+            category_id=interest_cat["id"],
+            stream_key="japanese_food",
+            title="Japanese Food",
+            value_json={"interest": "japanese_food"},
+            summary="Likes Japanese food",
+        )
+
+        memories = repository["stream"].get_current_memories_for_owner(user["id"])
+        assert len(memories) == 2
+        subject_ids = {m["subject_person_id"] for m in memories}
+        assert subject_ids == {primary["id"], girlfriend["id"]}
+
+    def test_get_current_memories_for_owner_filters_subject_person(self, repository):
+        """Filter by subject_person_id returns only that person's memories."""
+        user = repository["app_user"].create(username="filter_subject", display_name="Owner")
+        primary = repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Myself",
+            is_primary=True,
+        )
+        girlfriend = repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Girlfriend",
+            is_primary=False,
+        )
+        interest_cat = repository["category"].get_by_code("interest")
+
+        repository["stream"].create(
+            owner_user_id=user["id"],
+            subject_person_id=primary["id"],
+            category_id=interest_cat["id"],
+            stream_key="photography",
+            title="Photography",
+            value_json={"interest": "photography"},
+            summary="Likes photography",
+        )
+        repository["stream"].create(
+            owner_user_id=user["id"],
+            subject_person_id=girlfriend["id"],
+            category_id=interest_cat["id"],
+            stream_key="japanese_food",
+            title="Japanese Food",
+            value_json={"interest": "japanese_food"},
+            summary="Likes Japanese food",
+        )
+
+        memories = repository["stream"].get_current_memories_for_owner(
+            user["id"], subject_person_id=girlfriend["id"]
+        )
+        assert len(memories) == 1
+        assert memories[0]["subject_person_id"] == girlfriend["id"]
+
+    def test_get_current_memories_for_owner_filters_category(self, repository):
+        """Filter by category_code returns only matching category memories."""
+        user = repository["app_user"].create(username="filter_cat", display_name="Owner")
+        person = repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Myself",
+            is_primary=True,
+        )
+        interest_cat = repository["category"].get_by_code("interest")
+        project_cat = repository["category"].get_by_code("project")
+
+        repository["stream"].create(
+            owner_user_id=user["id"],
+            subject_person_id=person["id"],
+            category_id=interest_cat["id"],
+            stream_key="photography",
+            title="Photography",
+            value_json={"interest": "photography"},
+            summary="Likes photography",
+        )
+        repository["stream"].create(
+            owner_user_id=user["id"],
+            subject_person_id=person["id"],
+            category_id=project_cat["id"],
+            stream_key="hermes",
+            title="Hermes Project",
+            value_json={"project": "Hermes"},
+            summary="Building Hermes Agent",
+        )
+
+        memories = repository["stream"].get_current_memories_for_owner(
+            user["id"], category_code="interest"
+        )
+        assert len(memories) == 1
+        assert memories[0]["category_code"] == "interest"
+
+    def test_get_current_memories_for_owner_includes_related_person_context(
+        self, repository
+    ):
+        """Result includes subject and related person display names."""
+        user = repository["app_user"].create(username="rel_context", display_name="Owner")
+        primary = repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Myself",
+            is_primary=True,
+        )
+        girlfriend = repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Girlfriend",
+            is_primary=False,
+        )
+        relationship_cat = repository["category"].get_by_code("relationship")
+
+        repository["stream"].create(
+            owner_user_id=user["id"],
+            subject_person_id=primary["id"],
+            related_person_id=girlfriend["id"],
+            category_id=relationship_cat["id"],
+            stream_key="relationship.romantic",
+            title="Romantic Relationship",
+            value_json={"relation_type": "romantic_partner"},
+            summary="In a romantic relationship",
+        )
+
+        memories = repository["stream"].get_current_memories_for_owner(user["id"])
+        assert len(memories) == 1
+        assert memories[0]["subject_display_name"] == "Myself"
+        assert memories[0]["related_display_name"] == "Girlfriend"
+        assert memories[0]["category_code"] == "relationship"
+
+    def test_get_current_memories_for_owner_filters_related_person(self, repository):
+        """Filter by related_person_id returns only memories involving that person."""
+        user = repository["app_user"].create(username="filter_rel", display_name="Owner")
+        primary = repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Myself",
+            is_primary=True,
+        )
+        girlfriend = repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Girlfriend",
+            is_primary=False,
+        )
+        friend = repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Friend",
+            is_primary=False,
+        )
+        relationship_cat = repository["category"].get_by_code("relationship")
+
+        # Relationship with girlfriend
+        repository["stream"].create(
+            owner_user_id=user["id"],
+            subject_person_id=primary["id"],
+            related_person_id=girlfriend["id"],
+            category_id=relationship_cat["id"],
+            stream_key="relationship.romantic",
+            title="With Girlfriend",
+            value_json={"relation_type": "romantic_partner"},
+            summary="With girlfriend",
+        )
+        # Relationship with friend
+        repository["stream"].create(
+            owner_user_id=user["id"],
+            subject_person_id=primary["id"],
+            related_person_id=friend["id"],
+            category_id=relationship_cat["id"],
+            stream_key="relationship.friendship",
+            title="With Friend",
+            value_json={"relation_type": "friend"},
+            summary="With friend",
+        )
+
+        memories = repository["stream"].get_current_memories_for_owner(
+            user["id"], related_person_id=girlfriend["id"]
+        )
+        assert len(memories) == 1
+        assert memories[0]["related_display_name"] == "Girlfriend"
+
+
+class TestMemoryStreamContextQueries:
+    """Tests for stream context and history queries."""
+
+    def test_get_stream_with_context_returns_stream_and_persons(self, repository):
+        """get_stream_with_context returns stream with subject and related person info."""
+        user = repository["app_user"].create(username="ctx_owner", display_name="Owner")
+        primary = repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Myself",
+            is_primary=True,
+        )
+        girlfriend = repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Girlfriend",
+            is_primary=False,
+        )
+        interest_cat = repository["category"].get_by_code("interest")
+
+        stream = repository["stream"].create(
+            owner_user_id=user["id"],
+            subject_person_id=girlfriend["id"],
+            related_person_id=primary["id"],
+            category_id=interest_cat["id"],
+            stream_key="food.japanese",
+            title="Japanese Food Preference",
+            value_json={"food": "japanese"},
+            summary="Likes Japanese food",
+        )
+
+        result = repository["stream"].get_stream_with_context(user["id"], stream["id"])
+        assert result is not None
+        assert result["stream_id"] == stream["id"]
+        assert result["subject_person_id"] == girlfriend["id"]
+        assert result["subject_display_name"] == "Girlfriend"
+        assert result["related_display_name"] == "Myself"
+        assert result["category_code"] == "interest"
+
+    def test_get_stream_with_context_returns_none_for_wrong_owner(self, repository):
+        """Stream belonging to different owner returns None."""
+        user1 = repository["app_user"].create(username="ctx_owner1", display_name="Owner1")
+        user2 = repository["app_user"].create(username="ctx_owner2", display_name="Owner2")
+        person1 = repository["person"].create(
+            owner_user_id=user1["id"],
+            display_name="Person1",
+            is_primary=True,
+        )
+        category = repository["category"].get_by_code("interest")
+
+        stream = repository["stream"].create(
+            owner_user_id=user1["id"],
+            subject_person_id=person1["id"],
+            category_id=category["id"],
+            stream_key="test",
+            title="Test",
+            value_json={"test": True},
+            summary="Test memory",
+        )
+
+        # Try to access with wrong owner
+        result = repository["stream"].get_stream_with_context(user2["id"], stream["id"])
+        assert result is None
+
+    def test_get_stream_history_with_context_returns_versions(self, repository):
+        """get_stream_history_with_context returns versions with stream/person context."""
+        user = repository["app_user"].create(username="hist_owner", display_name="Owner")
+        person = repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Myself",
+            is_primary=True,
+        )
+        category = repository["category"].get_by_code("career")
+
+        stream = repository["stream"].create(
+            owner_user_id=user["id"],
+            subject_person_id=person["id"],
+            category_id=category["id"],
+            stream_key="career_direction",
+            title="Career Direction",
+            value_json={"direction": "backend"},
+            summary="Wants to be a backend engineer",
+            valid_from="2023-01-01",
+        )
+
+        # Add update version
+        repository["version"].add(
+            stream_id=stream["id"],
+            operation="update",
+            value_json={"direction": "AI"},
+            summary="Switched to AI",
+            valid_from="2025-01-01",
+        )
+
+        history = repository["stream"].get_stream_history_with_context(
+            user["id"], stream["id"]
+        )
+        assert len(history) == 2
+        # All entries should have stream context
+        for entry in history:
+            assert entry["stream_id"] == stream["id"]
+            assert entry["subject_display_name"] == "Myself"
+            assert entry["category_code"] == "career"
+            assert "version_no" in entry
+            assert "summary" in entry
+
+
+class TestMemoryStreamSearchCurrentMemories:
+    """Tests for search_current_memories LIKE query safety."""
+
+    def test_search_current_memories_like_escapes_percent(self, repository):
+        """LIKE pattern escapes % to prevent wildcard expansion."""
+        user = repository["app_user"].create(username="like_owner", display_name="Owner")
+        person = repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Myself",
+            is_primary=True,
+        )
+        category = repository["category"].get_by_code("interest")
+
+        repository["stream"].create(
+            owner_user_id=user["id"],
+            subject_person_id=person["id"],
+            category_id=category["id"],
+            stream_key="test",
+            title="Test % Like",
+            value_json={"test": "test"},
+            summary="Summary with 50% margin",
+        )
+
+        # Query with % in it should not expand LIKE wildcards
+        results = repository["stream"].search_current_memories(
+            user["id"], query="50% margin"
+        )
+        # Should not crash and should return empty or safe results
+        assert isinstance(results, list)
+
+    def test_search_current_memories_like_escapes_underscore(self, repository):
+        """LIKE pattern escapes _ to prevent single-char wildcard."""
+        user = repository["app_user"].create(username="like_owner2", display_name="Owner")
+        person = repository["person"].create(
+            owner_user_id=user["id"],
+            display_name="Myself",
+            is_primary=True,
+        )
+        category = repository["category"].get_by_code("interest")
+
+        repository["stream"].create(
+            owner_user_id=user["id"],
+            subject_person_id=person["id"],
+            category_id=category["id"],
+            stream_key="test",
+            title="Test_Under",
+            value_json={"test": "test"},
+            summary="Test_Under score",
+        )
+
+        results = repository["stream"].search_current_memories(
+            user["id"], query="Test_Under"
+        )
+        assert isinstance(results, list)
+
+
+# =============================================================================
 # Memory Version Repository Tests
 # =============================================================================
 

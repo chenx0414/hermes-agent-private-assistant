@@ -178,6 +178,35 @@ class PersonRepository:
         self.conn.commit()
         return self.get_by_id(person_id)
 
+    def find_by_reference(
+        self,
+        owner_user_id: int,
+        reference: str,
+    ) -> dict | None:
+        """Find a person by display_name or nickname within one owner.
+
+        Uses exact match (case-insensitive) for both display_name and nickname.
+        Does NOT search across owners.
+        """
+        ref_lower = reference.lower()
+        cursor = self.conn.execute(
+            """
+            SELECT * FROM persons
+            WHERE owner_user_id = ?
+              AND (
+                lower(display_name) = ?
+                OR lower(nickname) = ?
+              )
+            LIMIT 1
+            """,
+            (owner_user_id, ref_lower, ref_lower),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        columns = [desc[0] for desc in cursor.description]
+        return dict(zip(columns, row))
+
 
 class MemoryCategoryRepository:
     """Repository for memory_categories table."""
@@ -328,6 +357,57 @@ class MemoryStreamRepository:
         columns = [desc[0] for desc in cursor.description]
         return [dict(zip(columns, row)) for row in cursor.fetchall()]
 
+    def get_current_memories_for_owner(
+        self,
+        owner_user_id: int,
+        *,
+        category_code: str | None = None,
+        subject_person_id: int | None = None,
+        related_person_id: int | None = None,
+        limit: int | None = None,
+    ) -> list[dict]:
+        """Get current memories for an owner across all persons.
+
+        Optionally filtered by category, subject_person, or related_person.
+        Returns results with subject and related person display names.
+        """
+        sql = """
+            SELECT
+                m.*,
+                sp.display_name AS subject_display_name,
+                sp.nickname AS subject_nickname,
+                rp.display_name AS related_display_name,
+                rp.nickname AS related_nickname,
+                c.code AS category_code,
+                c.name AS category_name
+            FROM current_memory_versions m
+            JOIN persons sp ON sp.id = m.subject_person_id
+            LEFT JOIN persons rp ON rp.id = m.related_person_id
+            JOIN memory_categories c ON c.id = m.category_id
+            WHERE m.owner_user_id = ?
+              AND (? IS NULL OR c.code = ?)
+              AND (? IS NULL OR m.subject_person_id = ?)
+              AND (? IS NULL OR m.related_person_id = ?)
+            ORDER BY
+                sp.is_primary DESC,
+                m.importance DESC,
+                m.recorded_at DESC,
+                m.title ASC
+        """
+        params: list[Any] = [
+            owner_user_id,
+            category_code, category_code,
+            subject_person_id, subject_person_id,
+            related_person_id, related_person_id,
+        ]
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+
+        cursor = self.conn.execute(sql, params)
+        columns = [desc[0] for desc in cursor.description]
+        return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
     def get_memory_at_time(
         self,
         owner_user_id: int,
@@ -409,6 +489,185 @@ class MemoryStreamRepository:
             """,
             (owner_user_id, f'%"{relation_type}"%'),
         )
+        columns = [desc[0] for desc in cursor.description]
+        return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+    def get_stream_with_context(
+        self,
+        owner_user_id: int,
+        stream_id: int,
+    ) -> dict | None:
+        """Get one stream with subject, related person, category and current version.
+
+        Returns None if stream not found or belongs to different owner.
+        """
+        cursor = self.conn.execute(
+            """
+            SELECT
+                m.id AS stream_id,
+                m.owner_user_id,
+                m.subject_person_id,
+                m.related_person_id,
+                m.category_id,
+                m.stream_key,
+                m.title,
+                m.description,
+                m.importance,
+                m.sensitivity,
+                m.status AS stream_status,
+                m.created_at,
+                m.updated_at,
+                sp.display_name AS subject_display_name,
+                sp.nickname AS subject_nickname,
+                sp.is_primary AS subject_is_primary,
+                rp.display_name AS related_display_name,
+                rp.nickname AS related_nickname,
+                c.code AS category_code,
+                c.name AS category_name
+            FROM memory_streams m
+            JOIN persons sp ON sp.id = m.subject_person_id
+            LEFT JOIN persons rp ON rp.id = m.related_person_id
+            JOIN memory_categories c ON c.id = m.category_id
+            WHERE m.id = ? AND m.owner_user_id = ?
+            LIMIT 1
+            """,
+            (stream_id, owner_user_id),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        columns = [desc[0] for desc in cursor.description]
+        return dict(zip(columns, row))
+
+    def get_stream_history_with_context(
+        self,
+        owner_user_id: int,
+        stream_id: int,
+    ) -> list[dict]:
+        """Get all versions for a stream with stream/person/category context.
+
+        Returns empty list if stream not found or belongs to different owner.
+        """
+        # First verify stream belongs to owner
+        check = self.conn.execute(
+            "SELECT id FROM memory_streams WHERE id = ? AND owner_user_id = ?",
+            (stream_id, owner_user_id),
+        ).fetchone()
+        if check is None:
+            return []
+
+        cursor = self.conn.execute(
+            """
+            SELECT
+                v.id AS version_id,
+                v.stream_id,
+                v.version_no,
+                v.valid_from,
+                v.valid_to,
+                v.recorded_at,
+                v.observed_at,
+                v.operation,
+                v.summary,
+                v.value_json,
+                v.confidence,
+                v.source_type,
+                v.source_ref,
+                sp.display_name AS subject_display_name,
+                sp.nickname AS subject_nickname,
+                rp.display_name AS related_display_name,
+                rp.nickname AS related_nickname,
+                c.code AS category_code,
+                c.name AS category_name,
+                m.stream_key,
+                m.title,
+                m.importance
+            FROM memory_versions v
+            JOIN memory_streams m ON m.id = v.stream_id
+            JOIN persons sp ON sp.id = m.subject_person_id
+            LEFT JOIN persons rp ON rp.id = m.related_person_id
+            JOIN memory_categories c ON c.id = m.category_id
+            WHERE v.stream_id = ?
+            ORDER BY v.valid_from ASC, v.version_no ASC
+            """,
+            (stream_id,),
+        )
+        columns = [desc[0] for desc in cursor.description]
+        return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+    def search_current_memories(
+        self,
+        owner_user_id: int,
+        *,
+        query: str,
+        category_code: str | None = None,
+        subject_person_id: int | None = None,
+        related_person_id: int | None = None,
+        limit: int = 50,
+    ) -> list[dict]:
+        """Return current memory candidates for non-vector text search.
+
+        Uses LIKE with escaped wildcards for safe substring matching on:
+        title, summary, value_json, subject/related display names, category.
+        """
+        import re
+
+        # Escape LIKE wildcards in user query
+        escaped_query = re.sub(r"([%_])", r"\\\1", query)
+
+        # Build search pattern
+        search_pattern = f"%{escaped_query}%"
+
+        sql = """
+            SELECT
+                m.*,
+                sp.display_name AS subject_display_name,
+                sp.nickname AS subject_nickname,
+                rp.display_name AS related_display_name,
+                rp.nickname AS related_nickname,
+                c.code AS category_code,
+                c.name AS category_name,
+                m.stream_key,
+                m.title,
+                m.summary
+            FROM current_memory_versions m
+            JOIN persons sp ON sp.id = m.subject_person_id
+            LEFT JOIN persons rp ON rp.id = m.related_person_id
+            JOIN memory_categories c ON c.id = m.category_id
+            WHERE m.owner_user_id = ?
+              AND (
+                  m.title LIKE ?
+                  OR m.summary LIKE ?
+                  OR m.value_json LIKE ?
+                  OR sp.display_name LIKE ?
+                  OR COALESCE(rp.display_name, '') LIKE ?
+                  OR c.code LIKE ?
+                  OR c.name LIKE ?
+              )
+              AND (? IS NULL OR c.code = ?)
+              AND (? IS NULL OR m.subject_person_id = ?)
+              AND (? IS NULL OR m.related_person_id = ?)
+            ORDER BY
+                sp.is_primary DESC,
+                m.importance DESC,
+                m.recorded_at DESC
+            LIMIT ?
+        """
+        params: list[Any] = [
+            owner_user_id,
+            search_pattern,
+            search_pattern,
+            search_pattern,
+            search_pattern,
+            search_pattern,
+            search_pattern,
+            search_pattern,
+            category_code, category_code,
+            subject_person_id, subject_person_id,
+            related_person_id, related_person_id,
+            limit,
+        ]
+
+        cursor = self.conn.execute(sql, params)
         columns = [desc[0] for desc in cursor.description]
         return [dict(zip(columns, row)) for row in cursor.fetchall()]
 

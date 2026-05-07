@@ -1,0 +1,476 @@
+"""Retriever for Structured Memory Stream Retrieval.
+
+This module retrieves and scores memory streams based on structured queries.
+
+Per spec: docx/spec/结构化记忆流检索_spec.md section 6.2
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .query_resolver import MemoryQueryResolution
+
+
+# =============================================================================
+# Data Types
+# =============================================================================
+
+
+@dataclass(frozen=True)
+class MemorySearchResult:
+    """A scored memory search result with stream context.
+
+    Attributes:
+        stream_id: The memory stream ID
+        version_id: The current version ID
+        subject_person_id: The subject person's ID
+        subject_display_name: The subject person's display name
+        related_person_id: The related person's ID (for relationship memories)
+        related_display_name: The related person's display name
+        category_code: The memory category code (e.g., "interest")
+        category_name: The category display name
+        stream_key: The stream key (e.g., "food.japanese")
+        title: The memory title
+        summary: The memory summary
+        content: The memory content (from value_json)
+        tags: Extracted tags
+        value_json: Raw value JSON dict
+        confidence: Confidence score
+        importance: Importance score (0-10)
+        valid_from: When this memory is valid from
+        recorded_at: When this version was recorded
+        score: Final computed score
+        match_reasons: Tuple of reasons why this result matched
+    """
+
+    stream_id: int
+    version_id: int
+    subject_person_id: int
+    subject_display_name: str
+    related_person_id: int | None
+    related_display_name: str | None
+    category_code: str
+    category_name: str
+    stream_key: str
+    title: str
+    summary: str
+    content: dict
+    tags: list[str]
+    value_json: dict
+    confidence: float
+    importance: int
+    valid_from: str | None
+    recorded_at: str | None
+    score: float
+    match_reasons: tuple[str, ...] = field(default_factory=tuple)
+
+
+# =============================================================================
+# Scoring Constants
+# =============================================================================
+
+
+# Base score for each match type
+SCORE_SUBJECT_PERSON_EXACT = 50
+SCORE_RELATED_PERSON_EXACT = 45
+SCORE_RELATION_TYPE_MATCH = 40
+SCORE_EXPLICIT_CATEGORY_MATCH = 35
+SCORE_INFERRED_CATEGORY_MATCH = 15
+SCORE_TITLE_MATCH = 25
+SCORE_SUMMARY_MATCH = 20
+SCORE_CONTENT_MATCH = 20
+SCORE_TAG_MATCH = 15
+SCORE_STREAM_KEY_MATCH = 10
+SCORE_RELATIONSHIP_MODE_CATEGORY = 25
+SCORE_PERSON_OVERVIEW_MODE_SUBJECT = 20
+
+
+# =============================================================================
+# Memory Retriever
+# =============================================================================
+
+
+class MemoryRetriever:
+    """Retrieves and scores memory streams based on structured queries."""
+
+    def __init__(self, conn: "Any") -> None:
+        self.conn = conn
+
+    def search_current(
+        self,
+        owner_user_id: int,
+        resolution: "MemoryQueryResolution",
+        *,
+        limit: int = 10,
+    ) -> list[MemorySearchResult]:
+        """Search current memories based on query resolution.
+
+        Implements candidate retrieval and scoring per spec section 9.
+
+        Args:
+            owner_user_id: The owner's user ID
+            resolution: The resolved query from MemoryQueryResolver
+            limit: Maximum number of results to return
+
+        Returns:
+            List of scored MemorySearchResult ordered by score descending
+        """
+        from .query_resolver import MemoryQueryResolver
+        from .repositories import MemoryStreamRepository
+
+        stream_repo = MemoryStreamRepository(self.conn)
+        query_resolver = MemoryQueryResolver(self.conn)
+
+        # Build candidates based on resolution
+        if resolution.subject_person_id is not None:
+            # Query specific person's memories
+            candidates = stream_repo.get_current_memories_for_owner(
+                owner_user_id,
+                subject_person_id=resolution.subject_person_id,
+                limit=50,
+            )
+        elif resolution.related_person_id is not None:
+            # Query memories involving a specific related person
+            candidates = stream_repo.get_current_memories_for_owner(
+                owner_user_id,
+                related_person_id=resolution.related_person_id,
+                limit=50,
+            )
+        elif resolution.mode == "relationship":
+            # Relationship mode: get relationship category memories
+            candidates = stream_repo.get_current_memories_for_owner(
+                owner_user_id,
+                category_code="relationship",
+                limit=50,
+            )
+        elif resolution.mode == "person_overview" and resolution.subject_person_id is None:
+            # Person overview without known person - can't retrieve
+            return []
+        else:
+            # Default: get all current memories for owner
+            candidates = stream_repo.get_current_memories_for_owner(
+                owner_user_id,
+                category_code=resolution.category_code,
+                limit=50,
+            )
+
+        # Score and filter candidates
+        scored: list[tuple[float, MemorySearchResult]] = []
+        for row in candidates:
+            score, reasons = self._score_result(row, resolution)
+            if score > 0:
+                result = self._row_to_result(row, score, reasons)
+                scored.append((score, result))
+
+        # Sort by score descending
+        scored.sort(key=lambda x: x[0], reverse=True)
+
+        return [r for _, r in scored[:limit]]
+
+    def list_current(
+        self,
+        owner_user_id: int,
+        *,
+        scope: str = "all",
+        category_code: str | None = None,
+        subject_person_id: int | None = None,
+        limit: int | None = None,
+    ) -> list[MemorySearchResult]:
+        """List current memories with optional filters.
+
+        Args:
+            owner_user_id: The owner's user ID
+            scope: Search scope (all, primary, person)
+            category_code: Filter by category code
+            subject_person_id: Filter by specific person
+            limit: Maximum number of results (default 50)
+
+        Returns:
+            List of MemorySearchResult ordered by importance
+        """
+        from .repositories import MemoryStreamRepository
+
+        stream_repo = MemoryStreamRepository(self.conn)
+
+        # Determine subject_person_id filter based on scope
+        filter_subject_id = subject_person_id
+        if scope == "primary":
+            from .repositories import PersonRepository
+            person_repo = PersonRepository(self.conn)
+            primary = person_repo.get_primary(owner_user_id)
+            filter_subject_id = primary["id"] if primary else None
+        elif scope == "person" and subject_person_id is None:
+            # Single person scope without specific person - return empty
+            return []
+
+        results: list[MemorySearchResult] = []
+        rows = stream_repo.get_current_memories_for_owner(
+            owner_user_id,
+            category_code=category_code,
+            subject_person_id=filter_subject_id,
+            limit=limit or 50,
+        )
+
+        for row in rows:
+            score = row.get("importance", 0) / 10.0 * 10  # Base importance score
+            reasons = ("importance",)
+            results.append(self._row_to_result(row, score, reasons))
+
+        # Sort by importance descending, then by recorded_at descending
+        results.sort(key=lambda r: (r.importance, r.recorded_at or ""), reverse=True)
+
+        return results
+
+    def get_stream_history(
+        self,
+        owner_user_id: int,
+        stream_id: int,
+    ) -> list[dict]:
+        """Get all versions of a stream with context.
+
+        Args:
+            owner_user_id: The owner's user ID (for authorization)
+            stream_id: The stream ID to get history for
+
+        Returns:
+            List of version dicts with stream/person/category context
+        """
+        from .repositories import MemoryStreamRepository
+
+        stream_repo = MemoryStreamRepository(self.conn)
+        return stream_repo.get_stream_history_with_context(owner_user_id, stream_id)
+
+    def format_prefetch(
+        self,
+        results: list[MemorySearchResult],
+        *,
+        locale: str = "zh",
+        limit: int = 5,
+    ) -> str:
+        """Format search results for prefetch context injection.
+
+        Produces labeled output like:
+        - [Owner / interest] Likes photography.
+        - [女朋友 / interest] 喜欢日料。
+        - [Owner -> 女朋友 / relationship] romantic_partner。
+
+        Args:
+            results: List of MemorySearchResult to format
+            locale: Language code ('zh' or 'en')
+            limit: Maximum number of lines to output
+
+        Returns:
+            Formatted prefetch string
+        """
+        if not results:
+            return ""
+
+        lines: list[str] = []
+        for r in results[:limit]:
+            if r.category_code == "relationship":
+                # Relationship memory: [Owner -> Girlfriend / relationship]
+                subject = self._safe_subject_name(r, locale)
+                related = r.related_display_name or ""
+                category = r.category_code
+                summary = r.summary or ""
+                line = f"- [{subject} -> {related} / {category}] {summary}"
+            else:
+                # Regular memory: [Girlfriend / interest]
+                subject = self._safe_subject_name(r, locale)
+                category = r.category_code
+                summary = r.summary or ""
+                line = f"- [{subject} / {category}] {summary}"
+
+            lines.append(line)
+
+        return "\n".join(lines)
+
+    def _safe_subject_name(self, r: MemorySearchResult, locale: str) -> str:
+        """Get safe subject name for display."""
+        if r.subject_display_name == "Myself":
+            return "Owner" if locale == "en" else "Owner"
+        return r.subject_display_name
+
+    def _row_to_result(
+        self, row: dict, score: float, reasons: tuple[str, ...]
+    ) -> MemorySearchResult:
+        """Convert a database row to MemorySearchResult."""
+        # Parse value_json if string
+        value_json = row.get("value_json", {})
+        if isinstance(value_json, str):
+            try:
+                value_json = json.loads(value_json)
+            except json.JSONDecodeError:
+                value_json = {}
+
+        # Extract content from value_json (simple extraction)
+        content = value_json if isinstance(value_json, dict) else {}
+
+        # Extract tags from value_json if present
+        tags = value_json.get("tags", []) if isinstance(value_json, dict) else []
+
+        # Handle related_display_name: may be in row as actual column or not present
+        related_display = row.get("related_display_name")
+
+        return MemorySearchResult(
+            stream_id=row["stream_id"],
+            version_id=row["version_id"],
+            subject_person_id=row["subject_person_id"],
+            subject_display_name=row.get("subject_display_name", "Unknown"),
+            related_person_id=row.get("related_person_id"),
+            related_display_name=related_display,
+            category_code=row.get("category_code", "unknown"),
+            category_name=row.get("category_name", "Unknown"),
+            stream_key=row.get("stream_key", ""),
+            title=row.get("title", ""),
+            summary=row.get("summary", ""),
+            content=content,
+            tags=tags,
+            value_json=value_json,
+            confidence=row.get("confidence", 1.0),
+            importance=row.get("importance", 0),
+            valid_from=row.get("valid_from"),
+            recorded_at=row.get("recorded_at"),
+            score=round(score, 1),
+            match_reasons=reasons,
+        )
+
+    def _score_result(
+        self, row: dict, resolution: "MemoryQueryResolution"
+    ) -> tuple[float, tuple[str, ...]]:
+        """Score a single candidate result against the query resolution.
+
+        Returns (score, reasons_tuple).
+        """
+        score = 0.0
+        reasons: list[str] = []
+
+        subject_id = row.get("subject_person_id")
+        related_id = row.get("related_person_id")
+        category_code = row.get("category_code", "")
+        title = row.get("title", "").lower()
+        summary = row.get("summary", "").lower()
+        value_json_str = row.get("value_json", "{}")
+        if isinstance(value_json_str, str):
+            value_json_lower = value_json_str.lower()
+        else:
+            value_json_lower = ""
+
+        query_text = resolution.normalized_query.lower()
+        query_terms = resolution.query_terms
+
+        # Subject person match (+50)
+        if resolution.subject_person_id is not None and subject_id == resolution.subject_person_id:
+            score += SCORE_SUBJECT_PERSON_EXACT
+            reasons.append("subject_person")
+
+        # Related person match (+45)
+        if (
+            resolution.related_person_id is not None
+            and related_id == resolution.related_person_id
+        ):
+            score += SCORE_RELATED_PERSON_EXACT
+            reasons.append("related_person")
+
+        # Relation type match (+40)
+        if (
+            resolution.relation_type is not None
+            and "relation_type" in value_json_lower
+            and resolution.relation_type in value_json_lower
+        ):
+            score += SCORE_RELATION_TYPE_MATCH
+            reasons.append("relation_type")
+
+        # Explicit category match (+35)
+        if (
+            resolution.category_code is not None
+            and category_code == resolution.category_code
+        ):
+            score += SCORE_EXPLICIT_CATEGORY_MATCH
+            reasons.append("category")
+
+        # Inferred category match (+15)
+        elif resolution.category_code is None:
+            inferred_cat = self._infer_category_from_keywords(query_text)
+            if inferred_cat and category_code == inferred_cat:
+                score += SCORE_INFERRED_CATEGORY_MATCH
+                reasons.append("inferred_category")
+
+        # Relationship mode + relationship category (+25)
+        if resolution.mode == "relationship" and category_code == "relationship":
+            score += SCORE_RELATIONSHIP_MODE_CATEGORY
+            reasons.append("relationship_mode")
+
+        # Person overview mode + subject matches (+20)
+        if resolution.mode == "person_overview" and subject_id == resolution.subject_person_id:
+            score += SCORE_PERSON_OVERVIEW_MODE_SUBJECT
+            reasons.append("person_overview")
+
+        # Title match (+25)
+        if query_terms:
+            for term in query_terms:
+                if term.lower() in title:
+                    score += SCORE_TITLE_MATCH
+                    reasons.append("title")
+                    break
+
+        # Summary match (+20)
+        if query_terms:
+            for term in query_terms:
+                if term.lower() in summary:
+                    score += SCORE_SUMMARY_MATCH
+                    reasons.append("summary")
+                    break
+
+        # Content/value_json match (+20)
+        if query_terms:
+            for term in query_terms:
+                if term.lower() in value_json_lower:
+                    score += SCORE_CONTENT_MATCH
+                    reasons.append("content")
+                    break
+
+        # Quality weighting: importance/10 * importance_weight
+        importance = row.get("importance", 0)
+        score += importance / 10.0 * 2  # Small importance boost
+
+        # Confidence weighting
+        confidence = row.get("confidence", 1.0)
+        score += confidence * 2
+
+        # Ensure non-negative
+        score = max(0.0, score)
+
+        # Filter: if query is non-empty, require at least one structural or text match
+        if query_terms and not reasons:
+            # No structural or text match - give small partial score if title/summary has any overlap
+            has_text = any(
+                term.lower() in title or term.lower() in summary or term.lower() in value_json_lower
+                for term in query_terms
+            )
+            if not has_text:
+                return (0.0, ())
+
+        return (score, tuple(reasons))
+
+    def _infer_category_from_keywords(self, text: str) -> str | None:
+        """Infer category from query text keywords."""
+        from .query_resolver import _CATEGORY_KEYWORDS
+
+        text_lower = text.lower()
+        scores: dict[str, int] = {}
+
+        for cat, keywords in _CATEGORY_KEYWORDS.items():
+            for kw in keywords:
+                if kw.lower() in text_lower:
+                    scores[cat] = scores.get(cat, 0) + 1
+
+        if not scores:
+            return None
+
+        return max(scores, key=scores.get)  # type: ignore

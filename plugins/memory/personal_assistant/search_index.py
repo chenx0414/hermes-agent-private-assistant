@@ -173,11 +173,14 @@ def build_fts_query(query: str) -> str | None:
             valid_tokens.append(f'"{token}"*')
         else:
             # Chinese token: generate n-grams for short-term matching
-            # Generate bigrams and trigrams for CJK sequences
-            cjk_ngrams = build_cjk_ngrams(token, min_n=2, max_n=3)
+            # Generate bigrams, trigrams and 4-grams for CJK sequences
+            cjk_ngrams = build_cjk_ngrams(token, min_n=2, max_n=4)
             if cjk_ngrams:
-                # Add each n-gram as a separate quoted term
-                for gram in cjk_ngrams.split():
+                gram_list = cjk_ngrams.split()
+                # Longer n-grams (3-4 char) are more specific and placed earlier
+                # to get higher bm25 weight; 2-grams are fallback
+                gram_list.sort(key=len, reverse=True)
+                for gram in gram_list:
                     valid_tokens.append(f'"{gram}"')
             else:
                 # Fallback: use original token
@@ -313,12 +316,14 @@ class MemorySearchIndexRepository:
             cat_parts.append(row["category_name"])
         category_text = " ".join(cat_parts)
 
-        # cjk_text: generate n-grams from content_text + person_text + title
-        # Note: title is included in cjk_text for searching but NOT in content_text
-        # content_text uses only version-level fields (value_json + summary)
-        title_for_search = row.get("title", "") or ""
+        # cjk_text: generate n-grams from value_json content only (not summary)
+        # Per spec: cjk_text must reflect current version content only
+        # summary is NOT included because it is narrative text set at version creation
+        # and does not update when content changes (would cause stale n-grams)
+        # person_text and category_text are stable (don't change per stream) so safe
+        content_for_ngram = extract_content_text(value_json)
         all_text = " ".join(
-            filter(None, [content_text, person_text, title_for_search, summary_text])
+            filter(None, [content_for_ngram, person_text])
         )
         cjk_text = build_cjk_ngrams(all_text)
 

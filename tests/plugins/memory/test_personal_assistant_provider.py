@@ -655,3 +655,156 @@ class TestProviderMemoryEvolution:
             "action": "evolve"
         })
         assert result is not None
+
+
+# =============================================================================
+# Phase 6: FTS Search Provider Integration Tests
+# See: docx/spec/FTS5记忆流检索增强_spec.md section 16.6
+# =============================================================================
+
+
+class TestProviderFTSSearch:
+    """Tests for FTS-enhanced search in provider layer."""
+
+    @pytest.fixture
+    def fts_available(self, provider):
+        """Skip if FTS5 is not available."""
+        if not getattr(provider, "_search_index_available", False):
+            pytest.skip("FTS5 not available in this SQLite build")
+
+    def test_search_finds_english_prefix_via_fts(self, provider, fts_available):
+        """search action finds memory via FTS prefix match on English term."""
+        # Add a memory with specific English content
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "photography",
+            "category": "interest",
+            "relation": "me",
+            "locale": "en",
+        })
+
+        result = provider.handle_tool_call("memory", {
+            "action": "search",
+            "query": "photograph",
+            "locale": "en",
+        })
+
+        data = json.loads(result)
+        assert data.get("count", 0) >= 1
+
+    def test_search_finds_chinese_short_term_via_cjk_ngrams(self, provider, fts_available):
+        """search action finds memory via CJK n-gram for short Chinese terms."""
+        # Add a memory with Chinese content
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_zh": "我喜欢日料",
+            "category": "interest",
+            "relation": "me",
+            "locale": "zh",
+        })
+
+        result = provider.handle_tool_call("memory", {
+            "action": "search",
+            "query": "日料",
+            "locale": "zh",
+        })
+
+        data = json.loads(result)
+        assert data.get("count", 0) >= 1
+
+    def test_search_finds_tag_only_memory(self, provider, fts_available):
+        """search action finds memory when only tag matches."""
+        # Add a memory with tag
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "Likes Italian cuisine",
+            "tags": "italian",
+            "category": "interest",
+            "relation": "me",
+            "locale": "en",
+        })
+
+        result = provider.handle_tool_call("memory", {
+            "action": "search",
+            "query": "italian",
+            "locale": "en",
+        })
+
+        data = json.loads(result)
+        assert data.get("count", 0) >= 1
+
+    def test_search_finds_person_name_via_fts(self, provider, fts_available):
+        """search action finds memory by person name even if content doesn't include name."""
+        # Add memory for Girlfriend using content that includes the relation keyword
+        # This creates Girlfriend as a known person
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "Girlfriend likes Japanese food",
+            "content_zh": "女朋友喜欢日料",
+            "category": "interest",
+            "person_name": "Girlfriend",
+            "relation": "女朋友",
+            "locale": "zh",
+        })
+
+        result = provider.handle_tool_call("memory", {
+            "action": "search",
+            "query": "Girlfriend",
+            "locale": "zh",
+        })
+
+        data = json.loads(result)
+        assert data.get("count", 0) >= 1
+
+    def test_prefetch_uses_fts_and_keeps_subject_label(self, provider, fts_available):
+        """prefetch returns labeled output with subject person and category."""
+        # Add memory for Girlfriend using content that includes relation keyword
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_zh": "女朋友喜欢摄影",
+            "category": "interest",
+            "person_name": "Girlfriend",
+            "relation": "女朋友",
+            "locale": "zh",
+        })
+
+        prefetch = provider.prefetch(
+            query="女朋友喜欢什么",
+            session_id="test_session",
+        )
+
+        # Prefetch should contain labeled format with person name
+        assert "Girlfriend" in prefetch
+
+    def test_search_falls_back_when_fts_unavailable(self, provider):
+        """search action works even when FTS5 is unavailable (structured fallback)."""
+        from plugins.memory.personal_assistant import search_index as si_module
+
+        # Temporarily disable FTS
+        original_available = si_module.MemorySearchIndexRepository.is_available
+
+        def fake_unavailable(self):
+            return False
+
+        si_module.MemorySearchIndexRepository.is_available = fake_unavailable
+
+        try:
+            # Provider should still work with structured fallback
+            provider.handle_tool_call("memory", {
+                "action": "add",
+                "content_en": "photography",
+                "category": "interest",
+                "relation": "me",
+                "locale": "en",
+            })
+
+            result = provider.handle_tool_call("memory", {
+                "action": "search",
+                "query": "photography",
+                "locale": "en",
+            })
+
+            data = json.loads(result)
+            assert data.get("count", 0) >= 1
+        finally:
+            si_module.MemorySearchIndexRepository.is_available = original_available

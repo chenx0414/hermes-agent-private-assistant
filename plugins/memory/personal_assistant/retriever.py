@@ -89,6 +89,11 @@ SCORE_STREAM_KEY_MATCH = 10
 SCORE_RELATIONSHIP_MODE_CATEGORY = 25
 SCORE_PERSON_OVERVIEW_MODE_SUBJECT = 20
 
+# FTS match scores (per spec section 11.3)
+SCORE_FTS_MATCH = 25
+SCORE_FTS_TITLE_PERSON_CATEGORY_STRONG = 10
+SCORE_FTS_CJK_NGRAM_MATCH = 20
+
 
 # =============================================================================
 # Memory Retriever
@@ -111,6 +116,8 @@ class MemoryRetriever:
         """Search current memories based on query resolution.
 
         Implements candidate retrieval and scoring per spec section 9.
+        If FTS5 is available, merges FTS candidates with structured candidates
+        per spec section 11.
 
         Args:
             owner_user_id: The owner's user ID
@@ -122,55 +129,102 @@ class MemoryRetriever:
         """
         from .query_resolver import MemoryQueryResolver
         from .repositories import MemoryStreamRepository
+        from .search_index import MemorySearchIndexRepository
 
         stream_repo = MemoryStreamRepository(self.conn)
         query_resolver = MemoryQueryResolver(self.conn)
 
-        # Build candidates based on resolution
+        # Build structured candidates based on resolution
         if resolution.subject_person_id is not None:
-            # Query specific person's memories, optionally filtered by category
-            candidates = stream_repo.get_current_memories_for_owner(
+            structured_candidates = stream_repo.get_current_memories_for_owner(
                 owner_user_id,
                 subject_person_id=resolution.subject_person_id,
                 category_code=resolution.category_code,
                 limit=50,
             )
         elif resolution.related_person_id is not None:
-            # Query memories involving a specific related person, optionally filtered by category
-            candidates = stream_repo.get_current_memories_for_owner(
+            structured_candidates = stream_repo.get_current_memories_for_owner(
                 owner_user_id,
                 related_person_id=resolution.related_person_id,
                 category_code=resolution.category_code,
                 limit=50,
             )
         elif resolution.mode == "relationship":
-            # Relationship mode: get relationship category memories
-            candidates = stream_repo.get_current_memories_for_owner(
+            structured_candidates = stream_repo.get_current_memories_for_owner(
                 owner_user_id,
                 category_code="relationship",
                 limit=50,
             )
         elif resolution.mode == "person_overview" and resolution.subject_person_id is None:
-            # Person overview without known person - can't retrieve
             return []
         else:
-            # Default: get all current memories for owner, optionally filtered by category
-            candidates = stream_repo.get_current_memories_for_owner(
+            structured_candidates = stream_repo.get_current_memories_for_owner(
                 owner_user_id,
                 category_code=resolution.category_code,
                 limit=50,
             )
 
-        # Score and filter candidates
+        # Try FTS search if available
+        fts_candidates: list[dict] = []
+        search_index = MemorySearchIndexRepository(self.conn)
+        if search_index.is_available():
+            fts_results = search_index.search(
+                owner_user_id=owner_user_id,
+                query=resolution.original_query,
+                category_code=resolution.category_code,
+                subject_person_id=resolution.subject_person_id,
+                related_person_id=resolution.related_person_id,
+                limit=50,
+            )
+            if fts_results:
+                # Enrich FTS results with full current context from current_memory_versions
+                fts_stream_ids = {r["stream_id"] for r in fts_results}
+                if fts_stream_ids:
+                    enriched_rows = stream_repo.get_current_memories_for_owner(
+                        owner_user_id,
+                        limit=50,
+                    )
+                    enriched_map = {r["stream_id"]: r for r in enriched_rows}
+
+                    for fts_row in fts_results:
+                        sid = fts_row["stream_id"]
+                        if sid in enriched_map:
+                            fts_candidates.append(enriched_map[sid])
+                        else:
+                            fts_candidates.append(fts_row)
+
+        # Merge candidates using (stream_id, version_id) deduplication
+        # Per spec section 11.2: structured candidates are primary, FTS supplements
+        fts_keys: set[tuple[int, int]] = set()
+        for r in fts_candidates:
+            fts_keys.add((r["stream_id"], r["version_id"]))
+
+        candidate_map: dict[tuple[int, int], dict] = {}
+        for row in structured_candidates:
+            key = (row["stream_id"], row["version_id"])
+            candidate_map[key] = row
+
+        for row in fts_candidates:
+            key = (row["stream_id"], row["version_id"])
+            if key not in candidate_map:
+                candidate_map[key] = row
+
+        # Score and filter all candidates
         scored: list[tuple[float, MemorySearchResult]] = []
-        for row in candidates:
+        for key, row in candidate_map.items():
             score, reasons = self._score_result(row, resolution)
+
+            # Apply FTS score boost if this candidate came from FTS
+            if key in fts_keys:
+                score += SCORE_FTS_MATCH
+                reasons = reasons + ("fts",)
+
             if score > 0:
                 result = self._row_to_result(row, score, reasons)
                 scored.append((score, result))
 
-        # Sort by score descending
         scored.sort(key=lambda x: x[0], reverse=True)
+        return [r for _, r in scored[:limit]]
 
         return [r for _, r in scored[:limit]]
 

@@ -63,6 +63,9 @@ class PersonalAssistantProvider(MemoryProvider):
         self._locale = DEFAULT_LOCALE
         self._turn_count = 0
         self._session_id: str = ""
+        # FTS search index
+        self._search_index: Any = None
+        self._search_index_available: bool = False
 
     @property
     def name(self) -> str:
@@ -140,6 +143,13 @@ class PersonalAssistantProvider(MemoryProvider):
         self._query_resolver = MemoryQueryResolver(self._conn)
         self._retriever = MemoryRetriever(self._conn)
 
+        # Initialize FTS search index
+        from .search_index import MemorySearchIndexRepository
+        self._search_index = MemorySearchIndexRepository(self._conn)
+        self._search_index_available = self._search_index.ensure_schema()
+        if self._search_index_available:
+            self._maybe_rebuild_search_index()
+
     def _run_migrations(self) -> None:
         """Run schema migrations if needed.
 
@@ -162,6 +172,9 @@ class PersonalAssistantProvider(MemoryProvider):
             # Existing database - ensure unique index on app_users.username exists
             # This handles databases created before the UNIQUE constraint was added
             self._ensure_owner_username_unique()
+
+        # Ensure FTS search index schema if available
+        self._ensure_search_index_schema()
 
     def _ensure_owner_username_unique(self) -> None:
         """Ensure UNIQUE constraint/index exists on app_users.username.
@@ -219,6 +232,92 @@ class PersonalAssistantProvider(MemoryProvider):
             "CREATE UNIQUE INDEX ux_app_users_username ON app_users(username)"
         )
         self._conn.commit()
+
+    def _ensure_search_index_schema(self) -> None:
+        """Ensure FTS search index schema exists if FTS5 is available.
+
+        Per spec section 14.3: runs the 002 migration if FTS5 is available.
+        Sets _search_index_available to False if FTS5 is not available.
+        """
+        if self._search_index is None:
+            from .search_index import MemorySearchIndexRepository
+            self._search_index = MemorySearchIndexRepository(self._conn)
+
+        if not self._search_index.is_available():
+            self._search_index_available = False
+            logger.warning(
+                "FTS5 is not available in this SQLite build; "
+                "memory search will use structured fallback."
+            )
+            return
+
+        # Check if FTS table already exists
+        cursor = self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='memory_search_fts'"
+        )
+        if cursor.fetchone() is not None:
+            self._search_index_available = True
+            return
+
+        # Run the FTS migration
+        fts_sql_path = Path(__file__).parent / "002_memory_search_fts.sql"
+        if fts_sql_path.exists():
+            self._conn.executescript(fts_sql_path.read_text())
+            self._conn.commit()
+            self._search_index_available = True
+        else:
+            self._search_index_available = False
+
+    def _maybe_rebuild_search_index(self) -> None:
+        """Rebuild FTS index if it is empty but current_memory_versions has data.
+
+        Per spec section 10.2: only rebuild if FTS is empty and data exists.
+        This handles cases where FTS index was never populated.
+        """
+        if not self._search_index_available or self._search_index is None:
+            return
+
+        # Check if FTS is empty
+        cursor = self._conn.execute("SELECT COUNT(*) FROM memory_search_fts")
+        fts_count = cursor.fetchone()[0]
+
+        if fts_count > 0:
+            return
+
+        # Check if current_memory_versions has data
+        cursor = self._conn.execute("SELECT COUNT(*) FROM current_memory_versions")
+        current_count = cursor.fetchone()[0]
+
+        if current_count > 0:
+            # FTS is empty but memories exist - rebuild
+            user = self._user_repo.get_by_username(DEFAULT_OWNER_USERNAME)
+            if user:
+                self._search_index.rebuild_all(user["id"])
+
+    def _sync_fts_for_stream(self, stream_id: int) -> None:
+        """Sync a stream's current version to FTS index.
+
+        Per spec section 10.3: upsert after write. Silently ignores
+        failures so FTS issues don't affect memory writes.
+        """
+        if not self._search_index_available or self._search_index is None:
+            return
+        try:
+            self._search_index.upsert_current_stream(stream_id)
+        except Exception as e:
+            logger.warning("FTS upsert failed for stream %s: %s", stream_id, e)
+
+    def _delete_fts_for_stream(self, stream_id: int) -> None:
+        """Delete a stream's FTS rows.
+
+        Per spec section 10.6. Silently ignores failures.
+        """
+        if not self._search_index_available or self._search_index is None:
+            return
+        try:
+            self._search_index.delete_stream(stream_id)
+        except Exception as e:
+            logger.warning("FTS delete failed for stream %s: %s", stream_id, e)
 
     def _get_or_create_user(self, user_id: str) -> dict:
         """Get or create an app user.
@@ -373,9 +472,13 @@ class PersonalAssistantProvider(MemoryProvider):
             observed_at=datetime.now().isoformat(),
         )
 
+        # Sync FTS index (per spec section 10.3)
+        self._sync_fts_for_stream(stream["id"])
+
         return {
             "success": True,
             "fact_id": str(version["id"]),
+            "stream_id": stream["id"],
         }
 
     def _create_related_person(
@@ -426,7 +529,7 @@ class PersonalAssistantProvider(MemoryProvider):
             "notes": "",
         }
 
-        return self._stream_repo.create(
+        result = self._stream_repo.create(
             owner_user_id=owner_user_id,
             subject_person_id=primary_person_id,
             related_person_id=related_person_id,
@@ -436,6 +539,10 @@ class PersonalAssistantProvider(MemoryProvider):
             value_json=value_json,
             summary=title,
         )
+        # Sync FTS index
+        if result:
+            self._sync_fts_for_stream(result["id"])
+        return result
 
     def _detect_locale(self) -> str:
         """Detect locale from profile or environment."""
@@ -1137,6 +1244,9 @@ class PersonalAssistantProvider(MemoryProvider):
             source_type="user_input",
         )
 
+        # Sync FTS index (per spec section 10.5)
+        self._sync_fts_for_stream(current_version["stream_id"])
+
         return json.dumps({"success": True})
 
     def _action_remove(self, args: dict[str, Any]) -> str:
@@ -1157,6 +1267,9 @@ class PersonalAssistantProvider(MemoryProvider):
 
         # Soft delete the stream
         self._stream_repo.delete(version["stream_id"])
+
+        # Delete FTS rows for this stream (per spec section 10.6)
+        self._delete_fts_for_stream(version["stream_id"])
 
         return json.dumps({"success": True})
 

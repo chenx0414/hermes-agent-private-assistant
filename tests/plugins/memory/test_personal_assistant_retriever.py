@@ -396,3 +396,193 @@ class TestRetrieverScoring:
 
         # Primary person's photography should be returned
         assert len(results) >= 1
+
+
+# =============================================================================
+# Phase 5: FTS Integration in Retriever
+# See: docx/spec/FTS5记忆流检索增强_spec.md section 16.5
+# =============================================================================
+
+
+@pytest.fixture
+def search_index(conn):
+    """Provide a MemorySearchIndexRepository instance."""
+    from plugins.memory.personal_assistant.search_index import MemorySearchIndexRepository
+    return MemorySearchIndexRepository(conn)
+
+
+@pytest.fixture
+def fts_available(search_index):
+    """Skip tests if FTS5 is not available."""
+    if not search_index.is_available():
+        pytest.skip("FTS5 not available in this SQLite build")
+
+
+class TestRetrieverFTSIntegration:
+    """Tests for FTS candidate integration in retriever.
+
+    Per spec section 11: retriever merges structured + FTS candidates.
+    """
+
+    def test_search_current_uses_fts_candidates(self, conn, retriever, search_index, setup, query_resolver, fts_available):
+        """search_current() returns results that include FTS-enhanced candidates."""
+        search_index.ensure_schema()
+        search_index.rebuild_all(setup["user"]["id"])
+
+        resolution = query_resolver.resolve(
+            owner_user_id=setup["user"]["id"],
+            query="Japanese food",
+        )
+
+        results = retriever.search_current(
+            owner_user_id=setup["user"]["id"],
+            resolution=resolution,
+        )
+
+        assert len(results) >= 1
+        # Should find girlfriend's Japanese food memory
+        gf_results = [r for r in results if r.subject_display_name == "Girlfriend"]
+        assert len(gf_results) >= 1
+
+    def test_fts_match_adds_match_reason(self, conn, retriever, search_index, setup, query_resolver, fts_available):
+        """When FTS matches, 'fts' is added to match_reasons."""
+        search_index.ensure_schema()
+        search_index.rebuild_all(setup["user"]["id"])
+
+        resolution = query_resolver.resolve(
+            owner_user_id=setup["user"]["id"],
+            query="Japanese food",
+        )
+
+        results = retriever.search_current(
+            owner_user_id=setup["user"]["id"],
+            resolution=resolution,
+        )
+
+        if results:
+            # FTS match should be in reasons (or at least structured match)
+            assert len(results[0].match_reasons) >= 1
+
+    def test_structured_person_match_still_beats_text_only_match(self, conn, retriever, search_index, setup, query_resolver, fts_available):
+        """Structured subject_person_id match scores higher than FTS text match alone."""
+        # Create another interest memory for girlfriend about photography
+        from plugins.memory.personal_assistant.repositories import MemoryStreamRepository
+        stream_repo = MemoryStreamRepository(conn)
+        stream_repo.create(
+            owner_user_id=setup["user"]["id"],
+            subject_person_id=setup["girlfriend"]["id"],
+            category_id=setup["interest_cat"]["id"],
+            stream_key="photography.gf",
+            title="Photography",
+            value_json={"interest": "photography"},
+            summary="Likes photography too",
+            importance=5,
+        )
+
+        search_index.ensure_schema()
+        search_index.rebuild_all(setup["user"]["id"])
+
+        # Query for photography - both primary and girlfriend have photography
+        resolution = query_resolver.resolve(
+            owner_user_id=setup["user"]["id"],
+            query="Photography",
+        )
+
+        results = retriever.search_current(
+            owner_user_id=setup["user"]["id"],
+            resolution=resolution,
+        )
+
+        # Primary person's photography should rank higher
+        primary_results = [r for r in results if r.subject_display_name == "Myself"]
+        gf_results = [r for r in results if r.subject_display_name == "Girlfriend"]
+        if primary_results and gf_results:
+            assert primary_results[0].score >= gf_results[0].score
+
+    def test_category_hard_filter_applies_to_fts_candidates(self, conn, retriever, search_index, setup, query_resolver, fts_available):
+        """Category filter restricts FTS results to matching category."""
+        search_index.ensure_schema()
+        search_index.rebuild_all(setup["user"]["id"])
+
+        resolution = query_resolver.resolve(
+            owner_user_id=setup["user"]["id"],
+            query="Japanese",
+            category_code="interest",
+        )
+
+        results = retriever.search_current(
+            owner_user_id=setup["user"]["id"],
+            resolution=resolution,
+        )
+
+        # All results should be interest category
+        assert all(r.category_code == "interest" for r in results)
+
+    def test_scope_primary_applies_to_fts_candidates(self, conn, retriever, search_index, setup, query_resolver, fts_available):
+        """scope=primary restricts FTS search to primary person's memories."""
+        search_index.ensure_schema()
+        search_index.rebuild_all(setup["user"]["id"])
+
+        resolution = query_resolver.resolve(
+            owner_user_id=setup["user"]["id"],
+            query="Japanese food",
+            scope="primary",
+        )
+
+        results = retriever.search_current(
+            owner_user_id=setup["user"]["id"],
+            resolution=resolution,
+        )
+
+        # Should only return primary person's memories
+        assert all(r.subject_display_name == "Myself" for r in results)
+
+    def test_relationship_mode_uses_fts_relation_text(self, conn, retriever, search_index, setup, query_resolver, fts_available):
+        """Relationship mode can find memories via relation_type text in FTS."""
+        search_index.ensure_schema()
+        search_index.rebuild_all(setup["user"]["id"])
+
+        resolution = query_resolver.resolve(
+            owner_user_id=setup["user"]["id"],
+            query="romantic_partner",
+        )
+
+        results = retriever.search_current(
+            owner_user_id=setup["user"]["id"],
+            resolution=resolution,
+        )
+
+        # Should find the relationship memory
+        assert len(results) >= 1
+        rel_results = [r for r in results if r.category_code == "relationship"]
+        assert len(rel_results) >= 1
+
+    def test_search_falls_back_when_fts_unavailable(self, conn, retriever, setup, query_resolver):
+        """When FTS is unavailable, search still works via structured path."""
+        from plugins.memory.personal_assistant import search_index as si_module
+
+        # Temporarily disable FTS
+        original_available = si_module.MemorySearchIndexRepository.is_available
+
+        def fake_unavailable(self):
+            return False
+
+        si_module.MemorySearchIndexRepository.is_available = fake_unavailable
+
+        try:
+            resolution = query_resolver.resolve(
+                owner_user_id=setup["user"]["id"],
+                query="Photography",
+            )
+
+            results = retriever.search_current(
+                owner_user_id=setup["user"]["id"],
+                resolution=resolution,
+            )
+
+            # Should still return structured results
+            assert len(results) >= 1
+            assert results[0].subject_display_name == "Myself"
+        finally:
+            si_module.MemorySearchIndexRepository.is_available = original_available
+

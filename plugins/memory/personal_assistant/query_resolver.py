@@ -329,9 +329,12 @@ class MemoryQueryResolver:
     def _extract_name_reference(self, normalized: str, original: str) -> str | None:
         """Extract person name references that are not relation keywords or primary pronouns.
 
-        For Chinese text, extracts 2-4 character substrings that aren't skip words.
+        For English text, strips possessive ('s) and punctuation, then uses word-boundary
+        skip matching. For Chinese text, extracts 2-4 character substrings that aren't skip words.
         Returns the name as it appears in the original query (preserving case).
         """
+        import re
+
         # All keywords to skip: relation types, primary pronouns, common query words
         skip_lower: set[str] = set()
         for kw in RELATION_TYPE_MAP.keys():
@@ -341,20 +344,42 @@ class MemoryQueryResolver:
         skip_lower |= {"喜欢", "什么", "how", "what", "的", "是", "怎么样", "叫", "名字",
                         "does", "do", "is", "are", "was", "were", "been", "have", "has", "had"}
 
-        import re
-
         # For English words: look for words not in skip set
         words = original.split()
         for word in words:
+            # Strip punctuation including possessive 's, then trailing apostrophe
             clean = word.strip("，。、？！的得地.,!?")
+            if clean.endswith("'s") or clean.endswith("'S"):
+                clean = clean[:-2]
+            elif clean.endswith("'"):
+                clean = clean[:-1]
+
             if not clean or len(clean) < 2:
                 continue
+
+            # Exact skip match (after possessive normalization)
             if clean.lower() in skip_lower:
                 continue
-            # Check if it contains any skip keyword (reject "小王喜欢什么" which contains "喜欢")
-            contains_skip = any(kw in clean.lower() for kw in skip_lower if len(kw) >= 2)
-            if contains_skip:
+
+            # Skip check: for ASCII content use word-boundary; for non-ASCII (Chinese)
+            # use substring match (original behavior, still correct for Chinese)
+            clean_lower = clean.lower()
+            is_skip = False
+            for kw in skip_lower:
+                if clean_lower.isascii():
+                    # ASCII word: use word-boundary regex to avoid 'me' in 'Emma'
+                    pattern = r"(?<!\w)" + re.escape(kw) + r"(?!\w)"
+                    if re.search(pattern, clean_lower):
+                        is_skip = True
+                        break
+                else:
+                    # Non-ASCII (Chinese): substring check is correct
+                    if len(kw) >= 2 and kw in clean_lower:
+                        is_skip = True
+                        break
+            if is_skip:
                 continue
+
             # Looks like a valid name candidate
             return clean
 

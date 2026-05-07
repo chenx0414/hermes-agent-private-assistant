@@ -421,7 +421,46 @@ class TestProviderStructuredRetrievalSearch:
         assert "Girlfriend" not in subject_names, f"Should not find girlfriend with scope=primary, got {subject_names}"
         assert "Myself" in subject_names or "Owner" in subject_names
 
-    def test_search_history_mode_returns_versions(self, provider):
+    def test_search_possessive_name_resolves_correctly(self, provider):
+        """search 'Emma's career' resolves to Emma not Owner despite 'me' in 'Emma's'."""
+        # Create Emma as friend
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "I have a friend named Emma",
+            "category": "interest",
+            "person_name": "Emma",
+            "relation": "朋友",
+            "locale": "en",
+        })
+
+        # Add Emma's career (content does NOT contain 'Emma')
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "Works as a backend engineer",
+            "category": "career",
+            "person_name": "Emma",
+            "relation": "朋友",
+            "locale": "en",
+        })
+
+        # Add Owner's career
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "I am a frontend engineer",
+            "category": "career",
+            "locale": "en",
+        })
+
+        result = provider.handle_tool_call("memory", {
+            "action": "search",
+            "query": "Emma's career direction changed",
+            "locale": "en",
+        })
+        data = json.loads(result)
+        assert len(data["facts"]) >= 1, f"Expected results, got {data}"
+        # Top result should be Emma, not Owner
+        top_subject = data["facts"][0].get("subject_person", {}).get("display_name")
+        assert top_subject == "Emma", f"Expected Emma at top, got {top_subject} with summary: {data['facts'][0].get('summary')}"
         """search with history keyword returns stream version history."""
         # First create Emma as a friend
         provider.handle_tool_call("memory", {

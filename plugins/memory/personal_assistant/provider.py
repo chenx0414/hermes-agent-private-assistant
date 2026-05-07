@@ -157,39 +157,57 @@ class PersonalAssistantProvider(MemoryProvider):
 
         For databases that existed before the UNIQUE constraint was added to the schema,
         this creates the unique index if it doesn't exist.
+
+        Uses a new index name (ux_app_users_username) to avoid the case where an
+        old non-unique idx_app_users_username exists and blocks CREATE UNIQUE INDEX
+        IF NOT EXISTS from doing anything.
         """
         cursor = self._conn.execute(
             "PRAGMA index_list(app_users)"
         )
         indexes = cursor.fetchall()
         has_unique_index = any(
-            row[2] == 1 and 'username' in str(row[1])  # row[2] is the unique flag, row[1] is index name
+            row[2] == 1 and 'username' in str(row[1])  # row[2] is the unique flag
             for row in indexes
         )
 
-        if not has_unique_index:
-            # Check if there's already duplicate data
-            cursor = self._conn.execute(
-                """
-                SELECT username, COUNT(*) as cnt
-                FROM app_users
-                GROUP BY username
-                HAVING COUNT(*) > 1
-                """
-            )
-            duplicates = cursor.fetchall()
+        if has_unique_index:
+            return
 
-            if duplicates:
-                logger.warning(
-                    "Duplicate owner usernames found: %s. Manual cleanup required.",
-                    duplicates
-                )
-            else:
-                # Create unique index - this will fail if there are duplicates
-                self._conn.execute(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_app_users_username ON app_users(username)"
-                )
-                self._conn.commit()
+        # Check if there's already duplicate data
+        cursor = self._conn.execute(
+            """
+            SELECT username, COUNT(*) as cnt
+            FROM app_users
+            GROUP BY username
+            HAVING COUNT(*) > 1
+            """
+        )
+        duplicates = cursor.fetchall()
+
+        if duplicates:
+            logger.warning(
+                "Duplicate owner usernames found: %s. Manual cleanup required.",
+                duplicates
+            )
+            return
+
+        # Check if old non-unique index exists (blocks unique index with same name)
+        cursor = self._conn.execute(
+            "PRAGMA index_info(idx_app_users_username)"
+        )
+        old_index_exists = cursor.fetchone() is not None
+
+        if old_index_exists:
+            # Drop the old non-unique index first, then create unique one with new name
+            self._conn.execute("DROP INDEX idx_app_users_username")
+            self._conn.commit()
+
+        # Create unique index with new name (ux_ = unique index)
+        self._conn.execute(
+            "CREATE UNIQUE INDEX ux_app_users_username ON app_users(username)"
+        )
+        self._conn.commit()
 
     def _get_or_create_user(self, user_id: str) -> dict:
         """Get or create an app user.

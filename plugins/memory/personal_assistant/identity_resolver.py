@@ -122,6 +122,25 @@ class IdentityResolver:
         if self._is_primary_person_reference(input_text, person_name):
             return self._resolve_primary_person(owner_user_id)
 
+        # If category is relationship but no person_name extracted, ask for clarification
+        # This happens when extract_facts_from_text finds a relationship pattern but only
+        # puts the person name in content, not person_name field
+        category = extracted_fact.get("category")
+        if category == "relationship" and not person_name:
+            # The learning module extracted a relationship but didn't populate person_name
+            # Ask for clarification rather than storing under primary person
+            return IdentityResolution(
+                owner_user_id=owner_user_id,
+                subject_person_id=None,
+                related_person_id=None,
+                needs_clarification=True,
+                clarification_prompt="Who is this relationship with? Please specify the person's name and how they relate to you.",
+                relation_type=None,
+                person_name=None,
+                person_reference=None,
+                reason="Relationship fact without person name - needs clarification",
+            )
+
         # Check if it's a known person
         if person_name:
             known_person = self._find_person_by_reference(owner_user_id, person_name)
@@ -140,8 +159,20 @@ class IdentityResolver:
 
         # New person detected - check if we have enough info
         if person_name and relation:
-            # We have both name and relation - can proceed
             relation_type = self._map_relation_type(relation)
+            # If relation is not in RELATION_TYPE_MAP, ask for clarification
+            if relation_type is None:
+                return IdentityResolution(
+                    owner_user_id=owner_user_id,
+                    subject_person_id=None,
+                    related_person_id=None,
+                    needs_clarification=True,
+                    clarification_prompt=self._build_clarification_prompt(person_name, relation),
+                    relation_type=None,
+                    person_name=person_name,
+                    person_reference=person_name,
+                    reason=f"Unmapped relation '{relation}' for {person_name}",
+                )
             return IdentityResolution(
                 owner_user_id=owner_user_id,
                 subject_person_id=None,  # Will be created

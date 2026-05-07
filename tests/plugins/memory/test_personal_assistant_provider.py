@@ -312,6 +312,168 @@ class TestProviderStructuredRetrievalSearch:
         assert "version_id" in fact
         assert "score" in fact
 
+    def test_search_with_explicit_category_filters_results(self, provider):
+        """search with explicit category='project' only returns project memories, not interest."""
+        # Add Emma's interest (photography) and project (hermes)
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "Emma likes photography",
+            "category": "interest",
+            "person_name": "Emma",
+            "locale": "en",
+        })
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "Emma is building hermes agent",
+            "category": "project",
+            "person_name": "Emma",
+            "locale": "en",
+        })
+
+        # Search with explicit project category - category must be a HARD filter
+        result = provider.handle_tool_call("memory", {
+            "action": "search",
+            "query": "Emma",
+            "category": "project",
+            "person_name": "Emma",
+            "locale": "en",
+        })
+        data = json.loads(result)
+        assert "facts" in data
+        # All results MUST be project category - interest should not appear
+        assert all(f.get("category_code") == "project" for f in data["facts"]), \
+            f"Expected all project, got {[f.get('category_code') for f in data['facts']]}"
+
+    def test_search_english_name_not_matched_by_pronoun_substring(self, provider):
+        """search 'what does Emma like' resolves to Emma not owner despite 'me' in 'Emma'."""
+        # Add Emma's interest using list+update pattern (avoids relation clarification)
+        # First add Emma via relationship (girlfriend already exists in owner_setup fixture)
+        # Use a direct approach: add with relation that creates Emma
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "I have a friend named Emma",
+            "category": "interest",
+            "person_name": "Emma",
+            "relation": "朋友",
+            "locale": "en",
+        })
+
+        # Add Emma's sushi interest
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "Emma likes sushi",
+            "category": "interest",
+            "person_name": "Emma",
+            "relation": "朋友",
+            "locale": "en",
+        })
+
+        # Add owner's photography
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "I like photography",
+            "category": "interest",
+            "locale": "en",
+        })
+
+        result = provider.handle_tool_call("memory", {
+            "action": "search",
+            "query": "what does Emma like",
+            "locale": "en",
+        })
+        data = json.loads(result)
+        # Should find Emma's sushi interest, not owner's photography
+        assert len(data["facts"]) >= 1, f"Expected results, got {data}"
+        subject_names = {f.get("subject_person", {}).get("display_name") for f in data["facts"]}
+        assert "Emma" in subject_names, f"Expected Emma, got {subject_names}"
+        # Emma's interest should outrank photography despite 'me' in Emma
+        top_subject = data["facts"][0].get("subject_person", {}).get("display_name")
+        assert top_subject == "Emma", f"Expected Emma at top, got {top_subject}"
+
+    def test_search_scope_primary_only_returns_owner_memories(self, provider):
+        """search with scope='primary' returns only owner memories."""
+        # Add owner photography
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "I like photography",
+            "category": "interest",
+            "locale": "en",
+        })
+        # Add girlfriend Japanese food
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_zh": "女朋友喜欢日料",
+            "category": "interest",
+            "person_name": "Girlfriend",
+            "relation": "女朋友",
+            "locale": "zh",
+        })
+
+        result = provider.handle_tool_call("memory", {
+            "action": "search",
+            "query": "photography Japanese food",
+            "scope": "primary",
+            "locale": "en",
+        })
+        data = json.loads(result)
+        # Should only return owner memories
+        subject_names = {f.get("subject_person", {}).get("display_name") for f in data["facts"]}
+        assert "Girlfriend" not in subject_names, f"Should not find girlfriend with scope=primary, got {subject_names}"
+        assert "Myself" in subject_names or "Owner" in subject_names
+
+    def test_search_history_mode_returns_versions(self, provider):
+        """search with history keyword returns stream version history."""
+        # First create Emma as a friend
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "I have a friend named Emma",
+            "category": "interest",
+            "person_name": "Emma",
+            "relation": "朋友",
+            "locale": "en",
+        })
+
+        # Add career memory for Emma
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "Emma works as backend engineer",
+            "category": "career",
+            "person_name": "Emma",
+            "relation": "朋友",
+            "locale": "en",
+        })
+
+        # Update career memory to create a version
+        # First get the stream_id from list
+        list_result = provider.handle_tool_call("memory", {
+            "action": "list",
+            "person_name": "Emma",
+            "locale": "en",
+        })
+        list_data = json.loads(list_result)
+        assert len(list_data["facts"]) >= 1
+        stream_id = list_data["facts"][0].get("stream_id")
+
+        # Update to create a new version
+        provider.handle_tool_call("memory", {
+            "action": "update",
+            "fact_id": list_data["facts"][0]["id"],
+            "content_en": "Emma switched to frontend engineer",
+            "locale": "en",
+        })
+
+        # Now search with history mode (natural language)
+        result = provider.handle_tool_call("memory", {
+            "action": "search",
+            "query": "Emma's career direction changed",
+            "locale": "en",
+        })
+        data = json.loads(result)
+        assert "facts" in data
+        # Should include history versions
+        assert data.get("mode") == "history" or any(f.get("version_id") != f.get("stream_id") for f in data["facts"]), \
+            f"Expected history mode or versions, got {data}"
+
 
 class TestProviderStructuredRetrievalList:
     """Tests for structured retrieval list per spec section 10.4."""

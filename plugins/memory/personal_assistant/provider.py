@@ -986,11 +986,29 @@ class PersonalAssistantProvider(MemoryProvider):
 
             facts.append(fact)
 
+        # If include_history flag is set (via natural language or explicit param),
+        # attach version history to the top result's stream
+        mode = resolution.mode
+        if resolution.include_history and facts:
+            top = facts[0]
+            history = self._retriever.get_stream_history(user["id"], int(top["stream_id"]))
+            if len(history) > 1:
+                top["versions"] = [
+                    {
+                        "version_id": str(h["version_id"]),
+                        "summary": h.get("summary", ""),
+                        "recorded_at": h.get("recorded_at"),
+                        "is_current": h.get("is_current", False),
+                    }
+                    for h in history
+                ]
+                mode = "history"
+
         return json.dumps({
             "facts": facts,
             "count": len(facts),
             "query": query,
-            "mode": resolution.mode,
+            "mode": mode,
             "scope": resolution.scope,
         })
 

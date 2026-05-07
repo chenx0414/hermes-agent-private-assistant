@@ -128,17 +128,19 @@ class MemoryRetriever:
 
         # Build candidates based on resolution
         if resolution.subject_person_id is not None:
-            # Query specific person's memories
+            # Query specific person's memories, optionally filtered by category
             candidates = stream_repo.get_current_memories_for_owner(
                 owner_user_id,
                 subject_person_id=resolution.subject_person_id,
+                category_code=resolution.category_code,
                 limit=50,
             )
         elif resolution.related_person_id is not None:
-            # Query memories involving a specific related person
+            # Query memories involving a specific related person, optionally filtered by category
             candidates = stream_repo.get_current_memories_for_owner(
                 owner_user_id,
                 related_person_id=resolution.related_person_id,
+                category_code=resolution.category_code,
                 limit=50,
             )
         elif resolution.mode == "relationship":
@@ -152,7 +154,7 @@ class MemoryRetriever:
             # Person overview without known person - can't retrieve
             return []
         else:
-            # Default: get all current memories for owner
+            # Default: get all current memories for owner, optionally filtered by category
             candidates = stream_repo.get_current_memories_for_owner(
                 owner_user_id,
                 category_code=resolution.category_code,

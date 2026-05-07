@@ -180,6 +180,21 @@ class MemoryQueryResolver:
         resolved_relation_type: str | None = None
         resolved_scope: MemorySearchScope = "auto"
 
+        # Apply explicit scope parameter: this constrains resolution
+        # scope='primary' means only primary person; scope='all' means no restriction
+        if scope == "primary":
+            primary = person_repo.get_primary(owner_user_id)
+            if primary:
+                resolved_subject_id = primary["id"]
+                resolved_scope = "primary"
+                reasons.append(f"scope=primary resolved to primary person")
+        elif scope == "all":
+            # Explicit scope=all: no subject narrowing, return all persons
+            resolved_scope = "all"
+            reasons.append(f"scope=all - no subject restriction")
+        elif scope == "person":
+            resolved_scope = "person"
+
         # Helper to find person by reference, falling back to relation lookup
         def _find_person(ref: str) -> dict | None:
             # Try exact match first
@@ -194,14 +209,16 @@ class MemoryQueryResolver:
                     return persons[0]
             return None
 
-        # Explicit person_name takes highest priority (works for all modes)
-        if person_name:
-            resolved_person_ref = person_name
-            found = _find_person(person_name)
-            if found:
-                resolved_subject_id = found["id"]
-                reasons.append(f"explicit person_name '{person_name}' matched")
-                resolved_scope = "person"
+        # Only resolve non-primary person if scope != 'primary'
+        if resolved_subject_id is None and scope != "primary":
+            # Explicit person_name takes highest priority (works for all modes)
+            if person_name:
+                resolved_person_ref = person_name
+                found = _find_person(person_name)
+                if found:
+                    resolved_subject_id = found["id"]
+                    reasons.append(f"explicit person_name '{person_name}' matched")
+                    resolved_scope = "person"
 
         # Check for relation keywords in query (e.g., "女朋友", "同事")
         # In relationship mode: this becomes the related person, not subject
@@ -241,8 +258,8 @@ class MemoryQueryResolver:
                 resolved_subject_id = primary["id"]
                 reasons.append("subject set to primary person for relationship query")
 
-        # Primary pronoun fallback (only if no relation keyword was found)
-        if resolved_subject_id is None:
+        # Primary pronoun fallback (only if no relation keyword was found and scope != 'all')
+        if resolved_subject_id is None and resolved_scope != "all":
             if self._contains_keywords(normalized, _PRIMARY_PERSON_KEYWORDS):
                 primary = person_repo.get_primary(owner_user_id)
                 if primary:
@@ -276,9 +293,20 @@ class MemoryQueryResolver:
         )
 
     def _contains_keywords(self, text: str, keywords: set[str]) -> bool:
-        """Check if text contains any of the keywords."""
+        """Check if text contains any of the keywords.
+
+        Uses word-boundary matching for all ASCII/English keywords to avoid
+        substring matches like 'me' in 'Emma' or 'i' in 'sushi'.
+        Chinese keywords use substring matching (safe because they don't span ASCII words).
+        """
         for kw in keywords:
-            if kw.lower() in text:
+            if kw.lower().isascii():
+                # English keyword: use word-boundary regex
+                pattern = r'\b' + re.escape(kw.lower()) + r'\b'
+                if re.search(pattern, text):
+                    return True
+            elif kw.lower() in text:
+                # Chinese keyword: substring match is safe
                 return True
         return False
 
@@ -310,7 +338,8 @@ class MemoryQueryResolver:
             skip_lower.add(kw.lower())
         for kw in _PRIMARY_PERSON_KEYWORDS:
             skip_lower.add(kw.lower())
-        skip_lower |= {"喜欢", "什么", "how", "what", "的", "是", "怎么样", "叫", "名字"}
+        skip_lower |= {"喜欢", "什么", "how", "what", "的", "是", "怎么样", "叫", "名字",
+                        "does", "do", "is", "are", "was", "were", "been", "have", "has", "had"}
 
         import re
 

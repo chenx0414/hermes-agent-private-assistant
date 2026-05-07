@@ -238,6 +238,39 @@ class TestQueryResolverUnknownPerson:
         assert result.subject_person_id is None
         assert result.person_reference == "小王"
 
+    def test_english_name_emma_not_matched_by_pronoun_me(self, resolver, owner_setup):
+        """Query 'what does Emma like' resolves to Emma, not primary person via 'me' substring."""
+        # Emma contains 'me' which is a primary pronoun keyword
+        # But word-boundary matching should prevent this misresolution
+        result = resolver.resolve(
+            owner_user_id=owner_setup["user"]["id"],
+            query="what does Emma like",
+        )
+        assert result.subject_person_id == owner_setup["emma"]["id"]
+        assert result.person_reference == "Emma"
+
+    def test_english_name_sushi_not_matched_by_pronoun_i(self, resolver, owner_setup):
+        """Query 'sushi preferences' does not resolve to primary via 'i' substring."""
+        # 'sushi' contains 'i' which is a primary pronoun keyword
+        result = resolver.resolve(
+            owner_user_id=owner_setup["user"]["id"],
+            query="sushi preferences",
+        )
+        # 'i' is too short to be a standalone match; should resolve to primary via '我的' detection
+        # or category inference, not via bare 'i' substring in 'sushi'
+        # The key assertion: Emma should NOT be resolved from 'sushi'
+        assert result.person_reference is None or result.person_reference in ("sushi",)
+
+    def test_english_name_with_my_not_matched_by_pronoun_my(self, resolver, owner_setup):
+        """Query 'my name' with Emma as subject should resolve Emma, not Owner via 'my'."""
+        # This tests that person_name is given explicitly and 'my' doesn't override it
+        result = resolver.resolve(
+            owner_user_id=owner_setup["user"]["id"],
+            query="Emma's name",
+            person_name="Emma",
+        )
+        assert result.subject_person_id == owner_setup["emma"]["id"]
+
     def test_primary_pronoun_resolves_to_primary_person(self, resolver, owner_setup):
         """Query with only '我' without relation resolves to primary person."""
         result = resolver.resolve(

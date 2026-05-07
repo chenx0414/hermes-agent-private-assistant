@@ -1,0 +1,322 @@
+"""Tests for cross-session identity resolution.
+
+These tests verify that:
+1. Multiple sessions reuse the same app_user (not session_id-based)
+2. Multiple sessions reuse the same primary person
+3. Memory for "I" uses primary person
+4. Memory for other people creates/finds persons correctly
+5. Relationship memories are created for new persons
+
+Per spec: Cross-Session Identity Resolution Spec
+"""
+
+import json
+import tempfile
+from pathlib import Path
+
+import pytest
+
+
+@pytest.fixture
+def temp_storage_path():
+    """Provide a temporary storage path for the provider."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        yield Path(tmpdir) / "test_identity.db"
+
+
+@pytest.fixture
+def provider(temp_storage_path):
+    """Provide a PersonalAssistantProvider instance."""
+    from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
+
+    prov = PersonalAssistantProvider(storage_path=str(temp_storage_path))
+    prov.initialize(
+        session_id="test_session_1",
+        locale="en",
+        hermes_home=str(temp_storage_path.parent.parent),
+    )
+    yield prov
+    prov.shutdown()
+
+
+def create_provider(storage_path: Path, session_id: str):
+    """Factory to create a new provider with a specific session_id."""
+    from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
+
+    prov = PersonalAssistantProvider(storage_path=str(storage_path))
+    prov.initialize(
+        session_id=session_id,
+        locale="en",
+        hermes_home=str(storage_path.parent.parent),
+    )
+    return prov
+
+
+class TestCrossSessionAppUserReuse:
+    """Multiple sessions should reuse the same app_user, not create new ones."""
+
+    def test_new_session_reuses_same_app_user(self, temp_storage_path):
+        """Multiple sessions should result in only ONE app_user."""
+        import sqlite3
+
+        # Session 1
+        prov1 = create_provider(temp_storage_path, "session_A")
+        prov1.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "I like photography",
+            "category": "preference",
+            "locale": "en",
+        })
+        prov1.shutdown()
+
+        # Session 2 - different session_id
+        prov2 = create_provider(temp_storage_path, "session_B")
+        prov2.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "I work on AI",
+            "category": "general",
+            "locale": "en",
+        })
+        prov2.shutdown()
+
+        # Session 3 - yet another different session_id
+        prov3 = create_provider(temp_storage_path, "session_C")
+        prov3.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "My hobby is reading",
+            "category": "general",
+            "locale": "en",
+        })
+        prov3.shutdown()
+
+        # Verify: should only have ONE app_user despite 3 different sessions
+        conn = sqlite3.connect(str(temp_storage_path))
+        cursor = conn.execute("SELECT COUNT(*) FROM app_users")
+        count = cursor.fetchone()[0]
+        conn.close()
+
+        assert count == 1, f"Expected 1 app_user after 3 sessions, got {count}"
+
+    def test_session_id_is_not_used_as_username(self, temp_storage_path):
+        """app_users.username should NOT be session_id."""
+        prov = create_provider(temp_storage_path, "session_123_abc")
+        prov.shutdown()
+
+        import sqlite3
+
+        conn = sqlite3.connect(str(temp_storage_path))
+        cursor = conn.execute("SELECT username FROM app_users")
+        rows = cursor.fetchall()
+        conn.close()
+
+        for (username,) in rows:
+            assert username != "session_123_abc", \
+                f"username should not be session_id: {username}"
+            assert "session" not in username.lower(), \
+                f"username should not contain 'session': {username}"
+
+    def test_duplicate_owner_username_is_not_inserted(self, temp_storage_path):
+        """get_or_create should not insert duplicate username."""
+        import sqlite3
+
+        # First session
+        prov1 = create_provider(temp_storage_path, "session_first")
+        prov1.shutdown()
+
+        # Second session - should reuse, not create new
+        prov2 = create_provider(temp_storage_path, "session_second")
+        prov2.shutdown()
+
+        # Verify only one user exists
+        conn = sqlite3.connect(str(temp_storage_path))
+        cursor = conn.execute("SELECT username FROM app_users ORDER BY id")
+        usernames = [row[0] for row in cursor.fetchall()]
+        conn.close()
+
+        assert len(usernames) == 1, \
+            f"Expected 1 username, got {len(usernames)}: {usernames}"
+
+
+class TestCrossSessionPrimaryPersonReuse:
+    """Multiple sessions should reuse the same primary person."""
+
+    def test_new_session_reuses_primary_person(self, temp_storage_path):
+        """Multiple sessions should result in only ONE primary person."""
+        import sqlite3
+
+        # Session 1
+        prov1 = create_provider(temp_storage_path, "session_A")
+        prov1.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "I like photography",
+            "category": "preference",
+            "locale": "en",
+        })
+        prov1.shutdown()
+
+        # Session 2
+        prov2 = create_provider(temp_storage_path, "session_B")
+        prov2.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "I work on AI",
+            "category": "general",
+            "locale": "en",
+        })
+        prov2.shutdown()
+
+        # Session 3
+        prov3 = create_provider(temp_storage_path, "session_C")
+        prov3.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "My hobby is reading",
+            "category": "general",
+            "locale": "en",
+        })
+        prov3.shutdown()
+
+        # Verify: should only have ONE primary person
+        conn = sqlite3.connect(str(temp_storage_path))
+        cursor = conn.execute(
+            "SELECT COUNT(*) FROM persons WHERE is_primary = 1"
+        )
+        count = cursor.fetchone()[0]
+        conn.close()
+
+        assert count == 1, f"Expected 1 primary person after 3 sessions, got {count}"
+
+
+class TestOwnerMemoryUsesPrimaryPerson:
+    """Memory about "I" should use the primary person."""
+
+    def test_owner_memory_uses_primary_person(self, temp_storage_path):
+        """'I like photography' should be associated with primary person."""
+        prov = create_provider(temp_storage_path, "session_1")
+
+        result = prov.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "I really like photography",
+            "category": "preference",
+            "locale": "en",
+        })
+
+        data = json.loads(result)
+        assert data.get("success") is True
+
+        # Verify the memory uses the primary person's id
+        import sqlite3
+
+        conn = sqlite3.connect(str(temp_storage_path))
+        cursor = conn.execute("""
+            SELECT ms.subject_person_id, p.is_primary
+            FROM memory_streams ms
+            JOIN persons p ON ms.subject_person_id = p.id
+            WHERE p.is_primary = 1
+        """)
+        rows = cursor.fetchall()
+        conn.close()
+
+        assert len(rows) >= 1, "Should have at least one memory for primary person"
+        for (person_id, is_primary) in rows:
+            assert is_primary == 1, "Memory should be for primary person"
+
+
+class TestOtherPersonMemory:
+    """Memory about other people should create/find persons correctly.
+
+    Note: The MVP implementation does NOT automatically extract person names
+    from text like "My friend David..." or "My girlfriend...". The learning
+    module extracts facts but not person entities. Person extraction and
+    creation will be implemented in a future enhancement.
+
+    These tests document the EXPECTED behavior per the spec, but are marked
+    as TODO for MVP scope.
+    """
+
+    def test_other_person_memory_creates_person_once(self, temp_storage_path):
+        """TODO: 'my girlfriend likes Japanese food' should create ONE girlfriend person.
+
+        This test documents expected behavior that requires:
+        - extract_facts_from_text to detect person names
+        - Provider to create person records when new people mentioned
+        - IdentityResolver integration in provider
+
+        For MVP, such memories are stored under primary person.
+        """
+        pytest.skip("MVP does not include automatic person extraction from text")
+
+    def test_known_person_reference_reuses_person(self, temp_storage_path):
+        """TODO: Mentioning an existing person should reuse their record.
+
+        This test documents expected behavior that requires:
+        - Person name extraction from text
+        - Provider to look up existing persons before creating new
+
+        For MVP, such memories are stored under primary person.
+        """
+        pytest.skip("MVP does not include automatic person extraction from text")
+
+
+class TestRelationshipMemory:
+    """New persons should trigger relationship memory creation.
+
+    Note: This requires the full IdentityResolver integration with person
+    creation and relationship memory writing, which is a future enhancement.
+    """
+
+    def test_relationship_memory_created_for_new_person(self, temp_storage_path):
+        """TODO: Creating a new person should also create a relationship memory.
+
+        This test documents expected behavior that requires:
+        - Person creation when new people mentioned
+        - Automatic relationship memory creation
+
+        For MVP, this is not implemented.
+        """
+        pytest.skip("MVP does not include automatic person creation and relationship memory")
+
+
+class TestClarificationNeeded:
+    """New persons without relationship info should trigger clarification."""
+
+    def test_new_person_requires_relationship_clarification(self, temp_storage_path):
+        """When a new person is detected without relationship, clarification needed."""
+        from plugins.memory.personal_assistant.identity_resolver import IdentityResolver
+        from plugins.memory.personal_assistant.repositories import AppUserRepository, PersonRepository
+        import sqlite3
+
+        # Setup
+        conn = sqlite3.connect(str(temp_storage_path))
+        conn.executescript(open(Path(__file__).parent.parent.parent.parent /
+                               "plugins/memory/personal_assistant/001_init_memory_schema.sql").read())
+        conn.commit()
+
+        user_repo = AppUserRepository(conn)
+        person_repo = PersonRepository(conn)
+
+        # Create owner and primary person
+        owner = user_repo.get_or_create("owner")
+        primary = person_repo.create(
+            owner_user_id=owner["id"],
+            display_name="Owner",
+            is_primary=True,
+        )
+        conn.commit()
+
+        resolver = IdentityResolver(conn)
+
+        # Try to resolve a new person without relationship info
+        resolution = resolver.resolve(
+            owner_user_id=owner["id"],
+            input_text="小王现在在做后端",
+            extracted_fact={
+                "person_name": "小王",
+                "relation": None,  # No relation provided
+            },
+        )
+
+        conn.close()
+
+        assert resolution.needs_clarification is True, \
+            "New person without relationship should need clarification"
+        assert resolution.clarification_prompt is not None, \
+            "Should provide clarification prompt"

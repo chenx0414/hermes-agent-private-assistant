@@ -30,6 +30,11 @@ from .category_mapper import fact_type_to_category_code, category_code_to_fact_t
 
 logger = logging.getLogger(__name__)
 
+# Stable default owner username for cross-session identity resolution
+# Per spec: Cross-Session Identity Resolution Spec
+# Must NOT use session_id, conversation_id, thread_id, etc.
+DEFAULT_OWNER_USERNAME = "owner"
+
 
 class PersonalAssistantProvider(MemoryProvider):
     """Bilingual personal assistant memory provider.
@@ -89,6 +94,11 @@ class PersonalAssistantProvider(MemoryProvider):
             # Initialize repositories
             self._init_repositories(storage_path)
 
+            # Per spec: Cross-Session Identity Resolution
+            # Initialize owner and primary person at startup to ensure they exist
+            self._get_or_create_user("placeholder")  # Uses DEFAULT_OWNER_USERNAME internally
+            self._get_or_create_primary_person("placeholder")  # Uses DEFAULT_OWNER_USERNAME internally
+
             # Locale: explicit kwarg > profile preference > auto-detect
             if "locale" in kwargs:
                 self._locale = kwargs["locale"]
@@ -135,14 +145,16 @@ class PersonalAssistantProvider(MemoryProvider):
                 self._conn.commit()
 
     def _get_or_create_user(self, user_id: str) -> dict:
-        """Get or create an app user."""
-        user = self._user_repo.get_by_username(user_id)
-        if user is None:
-            user = self._user_repo.create(
-                username=user_id,
-                display_name=user_id,
-            )
-        return user
+        """Get or create an app user.
+
+        Uses stable DEFAULT_OWNER_USERNAME instead of session_id to ensure
+        cross-session identity resolution. Per spec rule: app_users.username
+        must NOT be session_id/conversation_id/thread_id.
+        """
+        return self._user_repo.get_or_create(
+            username=DEFAULT_OWNER_USERNAME,
+            display_name="Owner",
+        )
 
     def _get_or_create_primary_person(self, user_id: str) -> dict:
         """Get or create the primary person for a user."""
@@ -180,7 +192,11 @@ class PersonalAssistantProvider(MemoryProvider):
             category_code=category_code,
         )
         if streams:
-            return streams[0]
+            # Normalize stream_id to id for consistency with create() return value
+            stream = streams[0]
+            if "stream_id" in stream and "id" not in stream:
+                stream["id"] = stream["stream_id"]
+            return stream
 
         # Create new stream
         return self._stream_repo.create(

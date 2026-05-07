@@ -1,0 +1,241 @@
+"""Identity Resolution for Cross-Session Memory.
+
+This module resolves the subject person for a memory based on user input.
+
+Per spec: Cross-Session Identity Resolution Spec
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Any
+
+
+# Keywords that refer to the primary person (the owner themselves)
+PRIMARY_PERSON_KEYWORDS = {
+    # Chinese
+    "我", "我自己", "本人", "用户", "主用户", "owner",
+    # English
+    "myself", "me", "I", "my", "myself",
+}
+
+# Mapping of relationship expressions to relation_type
+RELATION_TYPE_MAP = {
+    "女朋友": "romantic_partner",
+    "男朋友": "romantic_partner",
+    "伴侣": "romantic_partner",
+    "老公": "romantic_partner",
+    "老婆": "romantic_partner",
+    "先生": "romantic_partner",
+    "太太": "romantic_partner",
+    "朋友": "friend",
+    "好友": "friend",
+    "闺蜜": "friend",
+    "兄弟": "friend",
+    "妈妈": "family",
+    "爸爸": "family",
+    "父亲": "family",
+    "母亲": "family",
+    "家人": "family",
+    "亲戚": "family",
+    "同事": "colleague",
+    "老板": "colleague",
+    "上司": "colleague",
+    "下属": "colleague",
+    "客户": "colleague",
+    "导师": "mentor",
+    "老师": "mentor",
+    "学生": "mentee",
+    "徒弟": "mentee",
+    "认识的人": "acquaintance",
+    "网友": "acquaintance",
+}
+
+
+@dataclass(frozen=True)
+class IdentityResolution:
+    """Result of resolving subject person identity.
+
+    Attributes:
+        owner_user_id: The owner user's ID
+        subject_person_id: The resolved subject person's ID (None if needs_clarification)
+        related_person_id: Optional related person ID (for relationship memories)
+        needs_clarification: Whether we need to ask user for more info
+        clarification_prompt: The prompt to show if clarification needed
+        relation_type: The relation type if known (e.g., "friend", "colleague")
+        reason: Human-readable reason for this resolution
+    """
+
+    owner_user_id: int
+    subject_person_id: int | None
+    related_person_id: int | None
+    needs_clarification: bool
+    clarification_prompt: str | None
+    relation_type: str | None
+    reason: str
+
+
+class IdentityResolver:
+    """Resolves subject person from user input and extracted facts.
+
+    This implements the identity resolution rules from the spec:
+    1. Primary person keywords -> use primary person
+    2. Known person by reference -> reuse existing person
+    3. New person with info -> create after clarification
+    4. Unknown -> ask for clarification
+    """
+
+    def __init__(self, conn: "Any") -> None:
+        self.conn = conn
+
+    def resolve(
+        self,
+        owner_user_id: int,
+        input_text: str,
+        extracted_fact: dict | None = None,
+    ) -> IdentityResolution:
+        """Resolve the subject person for a memory.
+
+        Args:
+            owner_user_id: The owner's user ID
+            input_text: The original user input text
+            extracted_fact: Optional extracted fact with person_name, relation info
+
+        Returns:
+            IdentityResolution with the resolved subject person
+        """
+        # If no fact extracted, assume primary person
+        if extracted_fact is None:
+            return self._resolve_primary_person(owner_user_id)
+
+        person_name = extracted_fact.get("person_name")
+        relation = extracted_fact.get("relation")
+
+        # Check if it's primary person
+        if self._is_primary_person_reference(input_text, person_name):
+            return self._resolve_primary_person(owner_user_id)
+
+        # Check if it's a known person
+        if person_name:
+            known_person = self._find_person_by_reference(owner_user_id, person_name)
+            if known_person is not None:
+                return IdentityResolution(
+                    owner_user_id=owner_user_id,
+                    subject_person_id=known_person["id"],
+                    related_person_id=None,
+                    needs_clarification=False,
+                    clarification_prompt=None,
+                    relation_type=None,
+                    reason=f"Reused existing person: {person_name}",
+                )
+
+        # New person detected - check if we have enough info
+        if person_name and relation:
+            # We have both name and relation - can proceed
+            relation_type = self._map_relation_type(relation)
+            return IdentityResolution(
+                owner_user_id=owner_user_id,
+                subject_person_id=None,  # Will be created
+                related_person_id=None,
+                needs_clarification=False,
+                clarification_prompt=None,
+                relation_type=relation_type,
+                reason=f"New person with relation: {person_name} ({relation_type})",
+            )
+
+        # New person but missing info
+        if person_name:
+            return IdentityResolution(
+                owner_user_id=owner_user_id,
+                subject_person_id=None,
+                related_person_id=None,
+                needs_clarification=True,
+                clarification_prompt=self._build_clarification_prompt(person_name, relation),
+                relation_type=None,
+                reason=f"New person needs clarification: {person_name}",
+            )
+
+        # No person detected, use primary person
+        return self._resolve_primary_person(owner_user_id)
+
+    def _is_primary_person_reference(self, input_text: str, person_name: str | None) -> bool:
+        """Check if the input refers to the primary person."""
+        text_lower = input_text.lower()
+
+        # Check keywords
+        for keyword in PRIMARY_PERSON_KEYWORDS:
+            if keyword.lower() in text_lower:
+                return True
+
+        return False
+
+    def _resolve_primary_person(self, owner_user_id: int) -> IdentityResolution:
+        """Resolve to the primary person."""
+        # Import here to avoid circular dependency
+        from .repositories import PersonRepository
+
+        person_repo = PersonRepository(self.conn)
+        primary = person_repo.get_primary(owner_user_id)
+
+        if primary is None:
+            return IdentityResolution(
+                owner_user_id=owner_user_id,
+                subject_person_id=None,
+                related_person_id=None,
+                needs_clarification=True,
+                clarification_prompt="Primary person not found. Please provide your name.",
+                relation_type=None,
+                reason="Primary person not found",
+            )
+
+        return IdentityResolution(
+            owner_user_id=owner_user_id,
+            subject_person_id=primary["id"],
+            related_person_id=None,
+            needs_clarification=False,
+            clarification_prompt=None,
+            relation_type=None,
+            reason="Resolved to primary person",
+        )
+
+    def _find_person_by_reference(self, owner_user_id: int, reference: str) -> dict | None:
+        """Find a person by display_name, nickname, or relation reference."""
+        from .repositories import PersonRepository
+
+        person_repo = PersonRepository(self.conn)
+        persons = person_repo.list_by_owner(owner_user_id)
+
+        reference_lower = reference.lower()
+
+        for person in persons:
+            # Match by display_name
+            if person.get("display_name", "").lower() == reference_lower:
+                return person
+            # Match by nickname
+            if person.get("nickname") and person["nickname"].lower() == reference_lower:
+                return person
+
+        # Check if reference matches a relation type (e.g., "女朋友")
+        relation_type = self._map_relation_type(reference)
+        if relation_type:
+            # Find person with that relationship
+            for person in persons:
+                if person.get("relation_type") == relation_type and not person.get("is_primary"):
+                    return person
+
+        return None
+
+    def _map_relation_type(self, relation: str) -> str | None:
+        """Map a relation expression to a relation_type."""
+        return RELATION_TYPE_MAP.get(relation)
+
+    def _build_clarification_prompt(self, person_name: str | None, relation: str | None) -> str:
+        """Build a clarification prompt for missing information."""
+        if person_name and relation is None:
+            return f"我还不知道\"{person_name}\"和你的关系。TA 是朋友、同事、家人，还是其他关系？"
+        if person_name is None:
+            return "这条信息是关于你本人，还是关于某个具体的人？"
+        return f"我可以把 \"{person_name}\" 作为一个独立人物记录下来。怎么称呼 TA？TA 和你的关系是什么？"

@@ -53,6 +53,26 @@ class AppUserRepository:
         columns = [desc[0] for desc in cursor.description]
         return dict(zip(columns, row))
 
+    def get_or_create(
+        self,
+        username: str,
+        display_name: str | None = None,
+        timezone: str = "Asia/Shanghai",
+    ) -> dict:
+        """Get existing user or create new one if not exists.
+
+        This implements the SELECT-before-INSERT pattern to avoid duplicate
+        usernames, which is critical for cross-session identity resolution.
+        """
+        existing = self.get_by_username(username)
+        if existing is not None:
+            return existing
+        return self.create(
+            username=username,
+            display_name=display_name or username,
+            timezone=timezone,
+        )
+
 
 class PersonRepository:
     """Repository for persons table."""

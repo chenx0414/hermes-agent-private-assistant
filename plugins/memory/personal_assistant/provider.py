@@ -58,6 +58,7 @@ class PersonalAssistantProvider(MemoryProvider):
         self._stream_repo: Optional[MemoryStreamRepository] = None
         self._version_repo: Optional[MemoryVersionRepository] = None
         self._identity_resolver: Optional[IdentityResolver] = None
+        self._alias_resolver: Any = None  # PersonAliasResolver
         self._lock = threading.RLock()
         self._initialized = False
         self._locale = DEFAULT_LOCALE
@@ -137,6 +138,10 @@ class PersonalAssistantProvider(MemoryProvider):
         # Initialize identity resolver
         self._identity_resolver = IdentityResolver(self._conn)
 
+        # Initialize alias resolver
+        from .alias_resolver import PersonAliasResolver
+        self._alias_resolver = PersonAliasResolver(self._conn)
+
         # Initialize query resolver and retriever for structured retrieval
         from .query_resolver import MemoryQueryResolver
         from .retriever import MemoryRetriever
@@ -175,6 +180,22 @@ class PersonalAssistantProvider(MemoryProvider):
 
         # Ensure FTS search index schema if available
         self._ensure_search_index_schema()
+
+        # Ensure person_aliases table exists (added in 003_person_aliases.sql)
+        self._ensure_person_aliases_schema()
+
+    def _ensure_person_aliases_schema(self) -> None:
+        """Ensure the person_aliases table exists."""
+        cursor = self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='person_aliases'"
+        )
+        if cursor.fetchone() is None:
+            schema_path = Path(__file__).parent / "003_person_aliases.sql"
+            if schema_path.exists():
+                with open(schema_path) as f:
+                    schema_sql = f.read()
+                self._conn.executescript(schema_sql)
+                self._conn.commit()
 
     def _ensure_owner_username_unique(self) -> None:
         """Ensure UNIQUE constraint/index exists on app_users.username.
@@ -427,11 +448,13 @@ class PersonalAssistantProvider(MemoryProvider):
         subject_person_id = resolution.subject_person_id
 
         # If no subject_person_id but we have person_name and relation_type, create new person
+        relation_alias = extracted_fact.get("relation") if extracted_fact else None
         if subject_person_id is None and resolution.person_name and resolution.relation_type:
             new_person = self._create_related_person(
                 owner_user_id=user["id"],
                 display_name=resolution.person_name,
                 relation_type=resolution.relation_type,
+                relation_alias=relation_alias,
             )
             subject_person_id = new_person["id"]
 
@@ -442,6 +465,7 @@ class PersonalAssistantProvider(MemoryProvider):
                 primary_person_id=primary_person["id"],
                 related_person_id=subject_person_id,
                 relation_type=resolution.relation_type,
+                relation_alias=relation_alias,
             )
 
         # Fallback to primary person if still no subject
@@ -486,13 +510,24 @@ class PersonalAssistantProvider(MemoryProvider):
         owner_user_id: int,
         display_name: str,
         relation_type: str,
+        relation_alias: str | None = None,
     ) -> dict:
         """Create a new non-primary person for a relationship."""
-        return self._person_repo.create(
+        person = self._person_repo.create(
             owner_user_id=owner_user_id,
             display_name=display_name,
             is_primary=False,
         )
+        # Per spec section 11.2: create aliases for new person
+        self._alias_resolver.ensure_default_aliases_for_person(
+            owner_user_id=owner_user_id,
+            person_id=person["id"],
+            display_name=display_name,
+            relation_type=relation_type,
+            relation_alias=relation_alias,
+            source_type="system",
+        )
+        return person
 
     def _ensure_relationship_memory(
         self,
@@ -500,6 +535,7 @@ class PersonalAssistantProvider(MemoryProvider):
         primary_person_id: int,
         related_person_id: int,
         relation_type: str,
+        relation_alias: str | None = None,
     ) -> dict | None:
         """Create a relationship memory between primary person and related person."""
         # Get or check if relationship stream already exists
@@ -539,8 +575,16 @@ class PersonalAssistantProvider(MemoryProvider):
             value_json=value_json,
             summary=title,
         )
-        # Sync FTS index
         if result:
+            # Per spec section 11.3: create relation aliases after relationship stream creation
+            self._alias_resolver.ensure_relation_aliases(
+                owner_user_id=owner_user_id,
+                person_id=related_person_id,
+                relation_type=relation_type,
+                relation_alias=relation_alias,
+                source_type="relationship",
+                source_ref=str(result["id"]),
+            )
             self._sync_fts_for_stream(result["id"])
         return result
 

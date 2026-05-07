@@ -1,0 +1,390 @@
+"""Query Resolution for Structured Memory Stream Retrieval.
+
+This module resolves user queries into structured memory search requests.
+
+Per spec: docx/spec/结构化记忆流检索_spec.md section 6.1
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from typing import Any
+
+from .identity_resolver import RELATION_TYPE_MAP
+
+
+# =============================================================================
+# Data Types
+# =============================================================================
+
+
+MemorySearchMode = Literal[
+    "current",
+    "person_overview",
+    "relationship",
+    "history",
+]
+
+MemorySearchScope = Literal[
+    "auto",
+    "primary",
+    "all",
+    "person",
+]
+
+
+@dataclass(frozen=True)
+class MemoryQueryResolution:
+    """Result of resolving a user query for memory search.
+
+    Attributes:
+        original_query: The unmodified user query
+        normalized_query: Lowercase normalized query text
+        mode: Search mode (current, person_overview, relationship, history)
+        scope: Search scope (auto, primary, all, person)
+        subject_person_id: Resolved subject person ID (None if unknown/new)
+        related_person_id: Resolved related person ID (for relationship queries)
+        person_reference: The reference text used to find the person
+        relation_type: The relation type if applicable (e.g., "friend", "family")
+        category_code: Inferred or explicit category code
+        query_terms: Extracted search terms for text matching
+        include_history: Whether to include stream version history
+        reasons: Explanation of key resolution decisions
+    """
+
+    original_query: str
+    normalized_query: str
+    mode: MemorySearchMode
+    scope: MemorySearchScope
+    subject_person_id: int | None
+    related_person_id: int | None
+    person_reference: str | None
+    relation_type: str | None
+    category_code: str | None
+    query_terms: tuple[str, ...] = field(default_factory=tuple)
+    include_history: bool = False
+    reasons: tuple[str, ...] = field(default_factory=tuple)
+
+
+# =============================================================================
+# Keyword Sets
+# =============================================================================
+
+
+# Keywords that indicate primary person (owner)
+_PRIMARY_PERSON_KEYWORDS = {
+    "我", "我自己", "本人", "myself", "me", "i", "my",
+}
+
+# Keywords that trigger person_overview mode
+_PERSON_OVERVIEW_KEYWORDS = {
+    "是谁", "介绍一下", "介绍", "什么人", "who is", "tell me about",
+}
+
+# Keywords that trigger relationship mode
+_RELATIONSHIP_KEYWORDS = {
+    "关系", "我和", "和我", "relationship", "relation",
+}
+
+# Keywords that trigger history mode
+_HISTORY_KEYWORDS = {
+    "以前", "之前", "变化", "历史", "怎么变", "timeline",
+    "history", "changed", "before",
+}
+
+# Category inference keywords (soft boost)
+_CATEGORY_KEYWORDS = {
+    "interest": {"喜欢", "偏好", "爱吃", "想吃", "日料", "咖啡", "like", "prefer", "favorite", "food"},
+    "project": {"项目", "正在做", "计划", "开发", "project", "build", "working on"},
+    "habit": {"习惯", "每天", "经常", "作息", "habit", "routine", "usually"},
+    "goal": {"目标", "想要", "打算", "希望", "goal", "want", "plan"},
+    "health": {"健康", "睡眠", "运动", "身体", "health", "sleep", "workout"},
+    "career": {"职业", "工作", "岗位", "技能", "career", "job", "skill"},
+    "personal_basic": {"生日", "名字", "住址", "基本", "name", "birthday", "profile"},
+}
+
+
+# =============================================================================
+# Memory Query Resolver
+# =============================================================================
+
+
+class MemoryQueryResolver:
+    """Resolves user query text into structured memory search parameters.
+
+    Implements the resolution rules per spec section 7:
+    1. Person resolution: explicit > display_name > nickname > relation type > primary
+    2. Mode resolution: based on keyword detection
+    3. Category inference: keyword-based soft boost
+    """
+
+    def __init__(self, conn: "Any") -> None:
+        self.conn = conn
+
+    def resolve(
+        self,
+        owner_user_id: int,
+        query: str,
+        *,
+        scope: str = "auto",
+        category_code: str | None = None,
+        person_name: str | None = None,
+        include_history: bool | None = None,
+    ) -> MemoryQueryResolution:
+        """Resolve a user query into structured search parameters.
+
+        Args:
+            owner_user_id: The owner's user ID
+            query: The user query text
+            scope: Search scope hint (auto, primary, all, person)
+            category_code: Explicit category code (overrides inference)
+            person_name: Explicit person name (highest priority)
+            include_history: Explicit history flag
+
+        Returns:
+            MemoryQueryResolution with all resolved parameters
+        """
+        from .repositories import PersonRepository, MemoryStreamRepository
+
+        normalized = query.lower().strip()
+        person_repo = PersonRepository(self.conn)
+        stream_repo = MemoryStreamRepository(self.conn)
+        reasons: list[str] = []
+        query_terms: list[str] = []
+
+        # Step 1: Determine search mode
+        mode: MemorySearchMode = "current"
+        if self._contains_keywords(normalized, _PERSON_OVERVIEW_KEYWORDS):
+            mode = "person_overview"
+            reasons.append("person_overview keyword detected")
+        elif self._contains_keywords(normalized, _RELATIONSHIP_KEYWORDS):
+            mode = "relationship"
+            reasons.append("relationship keyword detected")
+
+        # History check (can combine with other modes)
+        resolved_include_history = bool(include_history)
+        if self._contains_keywords(normalized, _HISTORY_KEYWORDS):
+            resolved_include_history = True
+            mode = "history" if mode == "current" else mode
+            reasons.append("history keyword detected")
+
+        # Step 2: Resolve person
+        # Priority: explicit person_name > relation keyword > primary pronoun
+        resolved_subject_id: int | None = None
+        resolved_related_id: int | None = None
+        resolved_person_ref: str | None = None
+        resolved_relation_type: str | None = None
+        resolved_scope: MemorySearchScope = "auto"
+
+        # Helper to find person by reference, falling back to relation lookup
+        def _find_person(ref: str) -> dict | None:
+            # Try exact match first
+            found = person_repo.find_by_reference(owner_user_id, ref)
+            if found:
+                return found
+            # Try relation type lookup: "女朋友" -> romantic_partner -> find by relation
+            rel_type = self._map_relation_type(ref)
+            if rel_type:
+                persons = stream_repo.find_persons_by_relation(owner_user_id, rel_type)
+                if persons:
+                    return persons[0]
+            return None
+
+        # Explicit person_name takes highest priority (works for all modes)
+        if person_name:
+            resolved_person_ref = person_name
+            found = _find_person(person_name)
+            if found:
+                resolved_subject_id = found["id"]
+                reasons.append(f"explicit person_name '{person_name}' matched")
+                resolved_scope = "person"
+
+        # Check for relation keywords in query (e.g., "女朋友", "同事")
+        # In relationship mode: this becomes the related person, not subject
+        # In other modes: this becomes the subject person
+        if resolved_subject_id is None:
+            rel_ref, rel_type = self._find_relation_reference(normalized, query)
+            if rel_ref:
+                resolved_person_ref = rel_ref  # Keep original casing
+                resolved_relation_type = rel_type
+                found = _find_person(rel_ref)
+                if found:
+                    if mode == "relationship":
+                        # Relation keyword -> related person in relationship mode
+                        resolved_related_id = found["id"]
+                        reasons.append(f"related person '{rel_ref}' resolved via {rel_type}")
+                    else:
+                        # Relation keyword -> subject person in other modes
+                        resolved_subject_id = found["id"]
+                        reasons.append(f"relation reference '{rel_ref}' resolved via {rel_type}")
+                        resolved_scope = "person"
+
+        # Check for explicit person name references in query
+        if resolved_subject_id is None:
+            name_ref = self._extract_name_reference(normalized, query)
+            if name_ref:
+                resolved_person_ref = name_ref  # Set even if person not found
+                found = _find_person(name_ref)
+                if found:
+                    resolved_subject_id = found["id"]
+                    reasons.append(f"name reference '{name_ref}' resolved")
+                    resolved_scope = "person"
+
+        # Handle relationship mode: ensure subject is primary person
+        if mode == "relationship" and resolved_subject_id is None:
+            primary = person_repo.get_primary(owner_user_id)
+            if primary:
+                resolved_subject_id = primary["id"]
+                reasons.append("subject set to primary person for relationship query")
+
+        # Primary pronoun fallback (only if no relation keyword was found)
+        if resolved_subject_id is None:
+            if self._contains_keywords(normalized, _PRIMARY_PERSON_KEYWORDS):
+                primary = person_repo.get_primary(owner_user_id)
+                if primary:
+                    resolved_subject_id = primary["id"]
+                    resolved_scope = "primary"
+                    reasons.append("primary pronoun resolved to primary person")
+
+        # Step 3: Resolve category
+        resolved_category = category_code
+        if resolved_category is None:
+            resolved_category = self._infer_category(normalized)
+            if resolved_category:
+                reasons.append(f"category inferred: {resolved_category}")
+
+        # Step 4: Build query terms for text matching
+        query_terms = self._extract_query_terms(query)
+
+        return MemoryQueryResolution(
+            original_query=query,
+            normalized_query=normalized,
+            mode=mode,
+            scope=resolved_scope,
+            subject_person_id=resolved_subject_id,
+            related_person_id=resolved_related_id,
+            person_reference=resolved_person_ref,
+            relation_type=resolved_relation_type,
+            category_code=resolved_category,
+            query_terms=tuple(query_terms),
+            include_history=resolved_include_history,
+            reasons=tuple(reasons),
+        )
+
+    def _contains_keywords(self, text: str, keywords: set[str]) -> bool:
+        """Check if text contains any of the keywords."""
+        for kw in keywords:
+            if kw.lower() in text:
+                return True
+        return False
+
+    def _find_relation_reference(
+        self, normalized: str, original: str
+    ) -> tuple[str | None, str | None]:
+        """Find relation reference (e.g., "女朋友", "同事") in query.
+
+        Returns tuple of (original_reference_text, relation_type) or (None, None).
+        """
+        for relation_expr, rel_type in RELATION_TYPE_MAP.items():
+            # Check in original text for Chinese, normalized for English
+            if relation_expr in original:
+                # Return original text that matched
+                return (relation_expr, rel_type)
+            if relation_expr.lower() in normalized:
+                return (relation_expr, rel_type)
+        return (None, None)
+
+    def _extract_name_reference(self, normalized: str, original: str) -> str | None:
+        """Extract person name references that are not relation keywords or primary pronouns.
+
+        For Chinese text, extracts 2-4 character substrings that aren't skip words.
+        Returns the name as it appears in the original query (preserving case).
+        """
+        # All keywords to skip: relation types, primary pronouns, common query words
+        skip_lower: set[str] = set()
+        for kw in RELATION_TYPE_MAP.keys():
+            skip_lower.add(kw.lower())
+        for kw in _PRIMARY_PERSON_KEYWORDS:
+            skip_lower.add(kw.lower())
+        skip_lower |= {"喜欢", "什么", "how", "what", "的", "是", "怎么样", "叫", "名字"}
+
+        import re
+
+        # For English words: look for words not in skip set
+        words = original.split()
+        for word in words:
+            clean = word.strip("，。、？！的得地.,!?")
+            if not clean or len(clean) < 2:
+                continue
+            if clean.lower() in skip_lower:
+                continue
+            # Check if it contains any skip keyword (reject "小王喜欢什么" which contains "喜欢")
+            contains_skip = any(kw in clean.lower() for kw in skip_lower if len(kw) >= 2)
+            if contains_skip:
+                continue
+            # Looks like a valid name candidate
+            return clean
+
+        # For Chinese text: extract 2-4 char substrings that aren't skip words
+        chinese_pattern = re.compile(r"[一-鿿]{2,4}?")  # non-greedy
+        for match in chinese_pattern.finditer(original):
+            candidate = match.group()
+            if candidate.lower() in skip_lower:
+                continue
+            # Check if any skip word is a substring
+            is_valid = True
+            for kw in skip_lower:
+                if len(kw) >= 2 and kw in candidate.lower():
+                    is_valid = False
+                    break
+            if is_valid:
+                return candidate
+
+        return None
+
+    def _map_relation_type(self, relation: str) -> str | None:
+        """Map a relation expression to a relation_type."""
+        return RELATION_TYPE_MAP.get(relation)
+
+    def _infer_category(self, text: str) -> str | None:
+        """Infer category code from query keywords (soft boost)."""
+        text_lower = text.lower()
+        scores: dict[str, int] = {}
+
+        for cat, keywords in _CATEGORY_KEYWORDS.items():
+            score = 0
+            for kw in keywords:
+                if kw.lower() in text_lower:
+                    score += 1
+            if score > 0:
+                scores[cat] = score
+
+        if not scores:
+            return None
+
+        # Return category with highest score
+        return max(scores, key=scores.get)  # type: ignore
+
+    def _extract_query_terms(self, query: str) -> list[str]:
+        """Extract search terms for text matching.
+
+        For English: lowercase, split by whitespace/punctuation, filter short.
+        For Chinese: extract meaningful keywords.
+        """
+        terms: list[str] = []
+
+        # Simple extraction: remove common punctuation and split
+        cleaned = re.sub(r"[^\w\s一-鿿]", " ", query)
+        words = cleaned.split()
+
+        for word in words:
+            word_lower = word.lower()
+            # Filter very short English words
+            if len(word_lower) >= 2 or re.search(r"[一-鿿]", word):
+                terms.append(word_lower)
+
+        return terms

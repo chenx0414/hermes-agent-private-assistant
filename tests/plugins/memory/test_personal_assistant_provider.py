@@ -461,6 +461,47 @@ class TestProviderStructuredRetrievalSearch:
         # Top result should be Emma, not Owner
         top_subject = data["facts"][0].get("subject_person", {}).get("display_name")
         assert top_subject == "Emma", f"Expected Emma at top, got {top_subject} with summary: {data['facts'][0].get('summary')}"
+
+    def test_search_smart_apostrophe_possessive_resolves_correctly(self, provider):
+        """search with smart apostrophe 'Emma's career' resolves to Emma correctly."""
+        # Create Emma as friend
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "I have a friend named Emma",
+            "category": "interest",
+            "person_name": "Emma",
+            "relation": "朋友",
+            "locale": "en",
+        })
+
+        # Add Emma's career using smart apostrophe (U+2019)
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "Works as a backend engineer",
+            "category": "career",
+            "person_name": "Emma",
+            "relation": "朋友",
+            "locale": "en",
+        })
+
+        # Add Owner's career
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "I am a frontend engineer",
+            "category": "career",
+            "locale": "en",
+        })
+
+        # Query with smart apostrophe (’ = U+2019)
+        result = provider.handle_tool_call("memory", {
+            "action": "search",
+            "query": "Emma’s career direction changed",
+            "locale": "en",
+        })
+        data = json.loads(result)
+        assert len(data["facts"]) >= 1, f"Expected results, got {data}"
+        top_subject = data["facts"][0].get("subject_person", {}).get("display_name")
+        assert top_subject == "Emma", f"Expected Emma at top with smart apostrophe, got {top_subject}"
         """search with history keyword returns stream version history."""
         # First create Emma as a friend
         provider.handle_tool_call("memory", {

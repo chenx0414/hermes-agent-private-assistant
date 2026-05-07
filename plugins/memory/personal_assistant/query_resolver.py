@@ -349,6 +349,8 @@ class MemoryQueryResolver:
         for word in words:
             # Strip punctuation including possessive 's, then trailing apostrophe
             clean = word.strip("，。、？！的得地.,!?")
+            # Normalize smart apostrophe (U+2019) to ASCII apostrophe before stripping
+            clean = clean.replace("’", "'")
             if clean.endswith("'s") or clean.endswith("'S"):
                 clean = clean[:-2]
             elif clean.endswith("'"):

@@ -912,8 +912,8 @@ def normalize_alias(alias: str) -> str:
     # Strip trailing punctuation (common sentence endings)
     result = result.rstrip("，。！？,.!?")
 
-    # Strip possessive: Emma's / Emma' -> emma
-    result = re.sub(r"'?s$", "", result, flags=re.IGNORECASE)
+    # Strip possessive: Emma's / Emma' -> emma (but NOT bare trailing s from names like James)
+    result = re.sub(r"['’]s?$", "", result, flags=re.IGNORECASE)
 
     return result
 

@@ -292,6 +292,7 @@ class MemoryQueryResolver:
                 found = _find_person(name_ref, allow_group=False)
                 if found:
                     resolved_subject_id = found["id"]
+                    subject_person_ids.clear()  # Clear group ids now that specific person found
                     reasons.append(f"name reference '{name_ref}' resolved")
                     resolved_scope = "person"
 

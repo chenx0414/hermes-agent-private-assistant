@@ -61,11 +61,13 @@ RELATION_TYPE_MAP = {
     "老板": "colleague",
     "上司": "colleague",
     "下属": "colleague",
-    "客户": "colleague",
     "co-worker": "colleague",
     "coworker": "colleague",
     "colleague": "colleague",
     "boss": "colleague",
+    # Client (many)
+    "客户": "client",
+    "client": "client",
     # Mentor (many)
     "导师": "mentor",
     "老师": "mentor",

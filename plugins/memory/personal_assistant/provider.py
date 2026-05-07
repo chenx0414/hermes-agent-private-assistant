@@ -130,7 +130,11 @@ class PersonalAssistantProvider(MemoryProvider):
         self._version_repo = MemoryVersionRepository(self._conn)
 
     def _run_migrations(self) -> None:
-        """Run schema migrations if needed."""
+        """Run schema migrations if needed.
+
+        For existing databases, also ensures the unique constraint on app_users.username
+        exists (added in later migrations).
+        """
         # Check if memory_streams table exists
         cursor = self._conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='memory_streams'"
@@ -142,6 +146,49 @@ class PersonalAssistantProvider(MemoryProvider):
                 with open(schema_path) as f:
                     schema_sql = f.read()
                 self._conn.executescript(schema_sql)
+                self._conn.commit()
+        else:
+            # Existing database - ensure unique index on app_users.username exists
+            # This handles databases created before the UNIQUE constraint was added
+            self._ensure_owner_username_unique()
+
+    def _ensure_owner_username_unique(self) -> None:
+        """Ensure UNIQUE constraint/index exists on app_users.username.
+
+        For databases that existed before the UNIQUE constraint was added to the schema,
+        this creates the unique index if it doesn't exist.
+        """
+        cursor = self._conn.execute(
+            "PRAGMA index_list(app_users)"
+        )
+        indexes = cursor.fetchall()
+        has_unique_index = any(
+            row[2] == 1 and 'username' in str(row[1])  # row[2] is the unique flag, row[1] is index name
+            for row in indexes
+        )
+
+        if not has_unique_index:
+            # Check if there's already duplicate data
+            cursor = self._conn.execute(
+                """
+                SELECT username, COUNT(*) as cnt
+                FROM app_users
+                GROUP BY username
+                HAVING COUNT(*) > 1
+                """
+            )
+            duplicates = cursor.fetchall()
+
+            if duplicates:
+                logger.warning(
+                    "Duplicate owner usernames found: %s. Manual cleanup required.",
+                    duplicates
+                )
+            else:
+                # Create unique index - this will fail if there are duplicates
+                self._conn.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_app_users_username ON app_users(username)"
+                )
                 self._conn.commit()
 
     def _get_or_create_user(self, user_id: str) -> dict:

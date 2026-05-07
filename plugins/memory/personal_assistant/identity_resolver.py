@@ -171,8 +171,15 @@ class IdentityResolver:
 
         text_lower = input_text.lower()
 
+        # If person_name itself is a primary keyword, it's definitely primary person
+        if person_name:
+            person_lower = person_name.lower()
+            for keyword in PRIMARY_PERSON_KEYWORDS:
+                if keyword.lower() == person_lower:
+                    return True
+
         # If we have a person_name, check if the text ONLY contains primary person reference
-        # "我喜欢摄影" -> primary person
+        # "我喜欢摄影" -> primary person (person_name="我")
         # "我女朋友喜欢日料" -> NOT primary person (has another person)
         if person_name:
             # Build pattern that matches ONLY the primary keywords, not substrings
@@ -230,9 +237,10 @@ class IdentityResolver:
 
         Uses relationship memories to find persons by their relation type.
         """
-        from .repositories import PersonRepository
+        from .repositories import PersonRepository, MemoryStreamRepository
 
         person_repo = PersonRepository(self.conn)
+        stream_repo = MemoryStreamRepository(self.conn)
         persons = person_repo.list_by_owner(owner_user_id)
 
         reference_lower = reference.lower()
@@ -248,8 +256,8 @@ class IdentityResolver:
         # Check if reference matches a known relation type (e.g., "女朋友")
         relation_type = self._map_relation_type(reference)
         if relation_type:
-            # Find person by looking up relationship memories
-            related_persons = person_repo.find_persons_by_relation(owner_user_id, relation_type)
+            # Find person by looking up relationship memories via correct repository
+            related_persons = stream_repo.find_persons_by_relation(owner_user_id, relation_type)
             if related_persons:
                 return related_persons[0]
 

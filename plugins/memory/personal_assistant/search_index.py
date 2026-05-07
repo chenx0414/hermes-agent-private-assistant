@@ -328,7 +328,6 @@ class MemorySearchIndexRepository:
         cjk_text = build_cjk_ngrams(all_text)
 
         return {
-            "title": row.get("title", "") or "",
             "summary": row.get("summary", "") or "",
             "content_text": content_text,
             "tags_text": tags_text,
@@ -440,12 +439,12 @@ class MemorySearchIndexRepository:
             self.conn.execute(
                 """
                 INSERT INTO memory_search_fts(
-                    title, summary, content_text, tags_text, person_text,
+                    summary, content_text, tags_text, person_text,
                     relation_text, category_text, cjk_text,
                     stream_id, version_id, owner_user_id, subject_person_id,
                     related_person_id, category_code, recorded_at, valid_from
                 ) VALUES (
-                    :title, :summary, :content_text, :tags_text, :person_text,
+                    :summary, :content_text, :tags_text, :person_text,
                     :relation_text, :category_text, :cjk_text,
                     :stream_id, :version_id, :owner_user_id, :subject_person_id,
                     :related_person_id, :category_code, :recorded_at, :valid_from
@@ -521,12 +520,12 @@ class MemorySearchIndexRepository:
         self.conn.execute(
             """
             INSERT INTO memory_search_fts(
-                title, summary, content_text, tags_text, person_text,
+                summary, content_text, tags_text, person_text,
                 relation_text, category_text, cjk_text,
                 stream_id, version_id, owner_user_id, subject_person_id,
                 related_person_id, category_code, recorded_at, valid_from
             ) VALUES (
-                :title, :summary, :content_text, :tags_text, :person_text,
+                :summary, :content_text, :tags_text, :person_text,
                 :relation_text, :category_text, :cjk_text,
                 :stream_id, :version_id, :owner_user_id, :subject_person_id,
                 :related_person_id, :category_code, :recorded_at, :valid_from

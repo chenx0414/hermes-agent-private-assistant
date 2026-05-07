@@ -195,9 +195,15 @@ class MemoryRetriever:
 
         # Merge candidates using (stream_id, version_id) deduplication
         # Per spec section 11.2: structured candidates are primary, FTS supplements
-        fts_keys: set[tuple[int, int]] = set()
+        # Track FTS rank per candidate for variable boost (lower bm25 = more relevant)
+        fts_ranks: dict[tuple[int, int], float] = {}
         for r in fts_candidates:
-            fts_keys.add((r["stream_id"], r["version_id"]))
+            key = (r["stream_id"], r["version_id"])
+            # Use the better (lower) bm25 rank if multiple FTS results for same key
+            if key not in fts_ranks:
+                fts_ranks[key] = r.get("fts_rank", 0)
+            else:
+                fts_ranks[key] = min(fts_ranks[key], r.get("fts_rank", 0))
 
         candidate_map: dict[tuple[int, int], dict] = {}
         for row in structured_candidates:
@@ -214,9 +220,12 @@ class MemoryRetriever:
         for key, row in candidate_map.items():
             score, reasons = self._score_result(row, resolution)
 
-            # Apply FTS score boost if this candidate came from FTS
-            if key in fts_keys:
-                score += SCORE_FTS_MATCH
+            # Apply variable FTS score boost based on bm25 rank
+            # Lower bm25 = more relevant = higher boost; use max boost ~30 for perfect match
+            if key in fts_ranks:
+                fts_rank = fts_ranks[key]
+                fts_boost = max(0.0, 30.0 / (1.0 + abs(fts_rank)))
+                score += fts_boost
                 reasons = reasons + ("fts",)
 
             if score > 0:
@@ -466,14 +475,6 @@ class MemoryRetriever:
         if resolution.mode == "person_overview" and subject_id == resolution.subject_person_id:
             score += SCORE_PERSON_OVERVIEW_MODE_SUBJECT
             reasons.append("person_overview")
-
-        # Title match (+25)
-        if query_terms:
-            for term in query_terms:
-                if term.lower() in title:
-                    score += SCORE_TITLE_MATCH
-                    reasons.append("title")
-                    break
 
         # Summary match (+20)
         if query_terms:

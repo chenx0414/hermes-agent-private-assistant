@@ -134,6 +134,12 @@ class PersonalAssistantProvider(MemoryProvider):
         # Initialize identity resolver
         self._identity_resolver = IdentityResolver(self._conn)
 
+        # Initialize query resolver and retriever for structured retrieval
+        from .query_resolver import MemoryQueryResolver
+        from .retriever import MemoryRetriever
+        self._query_resolver = MemoryQueryResolver(self._conn)
+        self._retriever = MemoryRetriever(self._conn)
+
     def _run_migrations(self) -> None:
         """Run schema migrations if needed.
 
@@ -453,33 +459,36 @@ class PersonalAssistantProvider(MemoryProvider):
         )
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
-        """Prefetch relevant memories and generate suggestions for the current turn."""
+        """Prefetch relevant memories using MemoryRetriever and format for context injection."""
         if not self._initialized:
             return ""
 
-        # Get memories from repositories
-        try:
-            user = self._get_or_create_user(self._session_id)
-            person = self._get_or_create_primary_person(self._session_id)
+        if not query:
+            return ""
 
-            streams = self._stream_repo.get_current_memories(
+        try:
+            # Get or create owner user
+            user = self._get_or_create_user(self._session_id)
+
+            # Resolve query
+            resolution = self._query_resolver.resolve(
                 owner_user_id=user["id"],
-                subject_person_id=person["id"],
+                query=query,
             )
 
-            parts = []
-            query_lower = query.lower()
-            for stream in streams[:5]:
-                version = self._version_repo.get_current(stream["id"])
-                if version:
-                    value_json = json.loads(version["value_json"])
-                    content = value_json.get("content", {})
-                    content_text = content.get("en", "").lower()
-                    if query_lower in content_text:
-                        fact_type = category_code_to_fact_type(stream.get("category_code", "general"))
-                        parts.append(f"- [{fact_type.label(self._locale)}] {content.get(self._locale, content.get('en', ''))}")
+            # Search current memories
+            results = self._retriever.search_current(
+                owner_user_id=user["id"],
+                resolution=resolution,
+                limit=5,
+            )
 
-            return "\n".join(parts)
+            # Format using retriever's format_prefetch
+            return self._retriever.format_prefetch(
+                results=results,
+                locale=self._locale,
+                limit=5,
+            )
         except Exception:
             return ""
 
@@ -749,6 +758,23 @@ class PersonalAssistantProvider(MemoryProvider):
                             "type": "string",
                             "description": "Day of week for context-aware suggestions (monday-sunday)",
                         },
+                        "scope": {
+                            "type": "string",
+                            "enum": ["auto", "primary", "all", "person"],
+                            "description": "Search scope for search/list actions (search/list)",
+                        },
+                        "include_history": {
+                            "type": "boolean",
+                            "description": "Whether to include stream version history (search)",
+                        },
+                        "stream_id": {
+                            "type": "string",
+                            "description": "Specific stream ID to query history or current (search)",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum number of results to return (search/list)",
+                        },
                     },
                     "required": ["action"],
                 },
@@ -850,89 +876,209 @@ class PersonalAssistantProvider(MemoryProvider):
         return json.dumps({"success": True, "fact_id": result["fact_id"]})
 
     def _action_search(self, args: dict[str, Any], locale: str) -> str:
-        """Handle search action using repositories."""
-        query = args.get("query", "").lower()
-
-        # Get or create user and person
-        user = self._get_or_create_user(self._session_id)
-        person = self._get_or_create_primary_person(self._session_id)
-
-        # Get all memories and filter by query
-        streams = self._stream_repo.get_current_memories(
-            owner_user_id=user["id"],
-            subject_person_id=person["id"],
-        )
-
-        facts = []
-        for stream in streams:
-            version = self._version_repo.get_current(stream["stream_id"])
-            if version:
-                value_json = json.loads(version["value_json"])
-                content = value_json.get("content", {})
-                content_text = content.get("en", "").lower() + " " + content.get("zh", "").lower()
-
-                if query in content_text:
-                    # Convert category code back to old FactType value for display
-                    cat_code = stream.get("category_code", "personal_basic")
-                    fact_type = category_code_to_fact_type(cat_code)
-                    facts.append({
-                        "id": str(version["id"]),
-                        "category": fact_type.value,
-                        "content": content.get(locale, content.get("en", "")),
-                        "tags": value_json.get("tags", []),
-                        "score": 1.0,  # simplified scoring
-                    })
-
-        return json.dumps({"facts": facts, "count": len(facts)})
-
-    def _action_list(self, args: dict[str, Any], locale: str) -> str:
-        """Handle list action using repositories."""
+        """Handle search action using MemoryQueryResolver and MemoryRetriever."""
+        # Extract search parameters
+        query = args.get("query", "")
         category_str = args.get("category")
+        person_name = args.get("person_name")
+        scope = args.get("scope", "auto")
+        include_history = args.get("include_history", False)
+        stream_id = args.get("stream_id")
+        limit = args.get("limit", 20)
+        relation = args.get("relation")
 
-        # Get or create user and person
+        # Get or create owner user
         user = self._get_or_create_user(self._session_id)
-        person = self._get_or_create_primary_person(self._session_id)
+
+        # Handle stream_id + include_history: return stream history
+        if stream_id and include_history:
+            try:
+                sid = int(stream_id)
+            except (ValueError, TypeError):
+                return json.dumps({"error": "invalid stream_id"})
+
+            history = self._retriever.get_stream_history(user["id"], sid)
+            facts = []
+            for h in history:
+                facts.append({
+                    "stream_id": str(h["stream_id"]),
+                    "version_id": str(h["version_id"]),
+                    "summary": h.get("summary", ""),
+                    "recorded_at": h.get("recorded_at"),
+                    "is_current": h.get("is_current", False),
+                })
+            return json.dumps({
+                "facts": facts,
+                "count": len(facts),
+                "query": query,
+                "mode": "history",
+            })
 
         # Normalize category
+        category_code = None
         if category_str:
             try:
                 fact_type = FactType(category_str)
                 category_code = fact_type_to_category_code(fact_type)
             except ValueError:
                 category_code = category_str
-        else:
-            category_code = None
 
-        # Query memories via repository
-        if category_code:
-            streams = self._stream_repo.get_current_memories(
-                owner_user_id=user["id"],
-                subject_person_id=person["id"],
-                category_code=category_code,
-            )
-        else:
-            streams = self._stream_repo.get_current_memories(
-                owner_user_id=user["id"],
-                subject_person_id=person["id"],
-            )
+        # Resolve query using MemoryQueryResolver
+        resolution = self._query_resolver.resolve(
+            owner_user_id=user["id"],
+            query=query,
+            scope=scope,
+            category_code=category_code,
+            person_name=person_name,
+            include_history=include_history,
+        )
 
+        # Search using MemoryRetriever
+        results = self._retriever.search_current(
+            owner_user_id=user["id"],
+            resolution=resolution,
+            limit=limit,
+        )
+
+        # Format results as facts
         facts = []
-        for stream in streams:
-            version = self._version_repo.get_current(stream["stream_id"])
-            if version:
-                value_json = json.loads(version["value_json"])
-                content = value_json.get("content", {})
-                # Convert category code back to old FactType value for display
-                cat_code = stream.get("category_code", "personal_basic")
-                fact_type = category_code_to_fact_type(cat_code)
-                facts.append({
-                    "id": str(version["id"]),
-                    "category": fact_type.value,
-                    "content": content.get(locale, content.get("en", "")),
-                    "tags": value_json.get("tags", []),
-                })
+        for r in results:
+            # Extract content text from value_json based on locale
+            content_dict = r.value_json.get("content", {}) if isinstance(r.value_json, dict) else {}
+            content_text = content_dict.get(locale) or content_dict.get("en", "")
+            if not content_text and isinstance(r.value_json, dict):
+                # Fallback: use summary as content
+                content_text = r.summary or ""
 
-        return json.dumps({"facts": facts, "count": len(facts)})
+            # Convert category code to FactType for display
+            fact_type = category_code_to_fact_type(r.category_code)
+
+            fact = {
+                "id": str(r.version_id),
+                "stream_id": str(r.stream_id),
+                "version_id": str(r.version_id),
+                "category": fact_type.value,
+                "category_code": r.category_code,
+                "content": content_text,
+                "summary": r.summary,
+                "title": r.title,
+                "tags": r.tags,
+                "score": r.score,
+                "match_reasons": list(r.match_reasons),
+                "subject_person": {
+                    "id": r.subject_person_id,
+                    "display_name": r.subject_display_name,
+                    "is_primary": r.subject_display_name in ("Myself", "Owner"),
+                },
+                "related_person": None,
+                "valid_from": r.valid_from,
+                "recorded_at": r.recorded_at,
+                "is_current": True,
+            }
+
+            # Add related person if present
+            if r.related_person_id is not None:
+                fact["related_person"] = {
+                    "id": r.related_person_id,
+                    "display_name": r.related_display_name or "",
+                    "is_primary": False,
+                }
+
+            facts.append(fact)
+
+        return json.dumps({
+            "facts": facts,
+            "count": len(facts),
+            "query": query,
+            "mode": resolution.mode,
+            "scope": resolution.scope,
+        })
+
+    def _action_list(self, args: dict[str, Any], locale: str) -> str:
+        """Handle list action using MemoryRetriever.list_current()."""
+        category_str = args.get("category")
+        scope = args.get("scope", "all")
+        person_name = args.get("person_name")
+        limit = args.get("limit", 50)
+
+        # Get or create owner user
+        user = self._get_or_create_user(self._session_id)
+
+        # Resolve person_name to subject_person_id if provided
+        subject_person_id = None
+        if person_name:
+            from .repositories import PersonRepository
+            person_repo = PersonRepository(self._conn)
+            person = person_repo.find_by_reference(user["id"], person_name)
+            if person:
+                subject_person_id = person["id"]
+                scope = "person"
+
+        # Normalize category
+        category_code = None
+        if category_str:
+            try:
+                fact_type = FactType(category_str)
+                category_code = fact_type_to_category_code(fact_type)
+            except ValueError:
+                category_code = category_str
+
+        # List using MemoryRetriever
+        results = self._retriever.list_current(
+            owner_user_id=user["id"],
+            scope=scope,
+            category_code=category_code,
+            subject_person_id=subject_person_id,
+            limit=limit,
+        )
+
+        # Format results as facts
+        facts = []
+        for r in results:
+            # Extract content text from value_json based on locale
+            content_dict = r.value_json.get("content", {}) if isinstance(r.value_json, dict) else {}
+            content_text = content_dict.get(locale) or content_dict.get("en", "")
+            if not content_text:
+                content_text = r.summary or ""
+
+            fact_type = category_code_to_fact_type(r.category_code)
+
+            fact = {
+                "id": str(r.version_id),
+                "stream_id": str(r.stream_id),
+                "version_id": str(r.version_id),
+                "category": fact_type.value,
+                "category_code": r.category_code,
+                "content": content_text,
+                "summary": r.summary,
+                "title": r.title,
+                "tags": r.tags,
+                "score": r.score,
+                "subject_person": {
+                    "id": r.subject_person_id,
+                    "display_name": r.subject_display_name,
+                    "is_primary": r.subject_display_name in ("Myself", "Owner"),
+                },
+                "related_person": None,
+                "valid_from": r.valid_from,
+                "recorded_at": r.recorded_at,
+                "is_current": True,
+            }
+
+            if r.related_person_id is not None:
+                fact["related_person"] = {
+                    "id": r.related_person_id,
+                    "display_name": r.related_display_name or "",
+                    "is_primary": False,
+                }
+
+            facts.append(fact)
+
+        return json.dumps({
+            "facts": facts,
+            "count": len(facts),
+            "scope": scope,
+        })
 
     def _action_update(self, args: dict[str, Any]) -> str:
         """Handle update action using repositories."""

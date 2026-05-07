@@ -162,12 +162,36 @@ class IdentityResolver:
         return self._resolve_primary_person(owner_user_id)
 
     def _is_primary_person_reference(self, input_text: str, person_name: str | None) -> bool:
-        """Check if the input refers to the primary person."""
+        """Check if the input refers to the primary person.
+
+        Uses word boundary matching to avoid substring matches like
+        '我女朋友' incorrectly matching '我'.
+        """
+        import re
+
         text_lower = input_text.lower()
 
-        # Check keywords
+        # If we have a person_name, check if the text ONLY contains primary person reference
+        # "我喜欢摄影" -> primary person
+        # "我女朋友喜欢日料" -> NOT primary person (has another person)
+        if person_name:
+            # Build pattern that matches ONLY the primary keywords, not substrings
+            # Use word boundaries: \b for word boundary
+            for keyword in PRIMARY_PERSON_KEYWORDS:
+                pattern = r"(?<!\w)" + re.escape(keyword.lower()) + r"(?!\w)"
+                if re.search(pattern, text_lower):
+                    # Found a primary person keyword - check if there's other content
+                    # Remove the keyword and see if there's meaningful content left
+                    remaining = re.sub(pattern, "", text_lower).strip()
+                    # If only punctuation/whitespace left, it's a pure primary reference
+                    if not remaining or remaining in "，。、？！的得地":
+                        return True
+            return False
+
+        # No person_name provided - check if the ENTIRE text is a primary reference
         for keyword in PRIMARY_PERSON_KEYWORDS:
-            if keyword.lower() in text_lower:
+            pattern = r"(?<!\w)" + re.escape(keyword.lower()) + r"(?!\w)"
+            if re.fullmatch(pattern, text_lower):
                 return True
 
         return False
@@ -202,7 +226,10 @@ class IdentityResolver:
         )
 
     def _find_person_by_reference(self, owner_user_id: int, reference: str) -> dict | None:
-        """Find a person by display_name, nickname, or relation reference."""
+        """Find a person by display_name, nickname, or relation reference.
+
+        Uses relationship memories to find persons by their relation type.
+        """
         from .repositories import PersonRepository
 
         person_repo = PersonRepository(self.conn)
@@ -211,20 +238,20 @@ class IdentityResolver:
         reference_lower = reference.lower()
 
         for person in persons:
-            # Match by display_name
+            # Match by display_name (exact match)
             if person.get("display_name", "").lower() == reference_lower:
                 return person
-            # Match by nickname
+            # Match by nickname (exact match)
             if person.get("nickname") and person["nickname"].lower() == reference_lower:
                 return person
 
-        # Check if reference matches a relation type (e.g., "女朋友")
+        # Check if reference matches a known relation type (e.g., "女朋友")
         relation_type = self._map_relation_type(reference)
         if relation_type:
-            # Find person with that relationship
-            for person in persons:
-                if person.get("relation_type") == relation_type and not person.get("is_primary"):
-                    return person
+            # Find person by looking up relationship memories
+            related_persons = person_repo.find_persons_by_relation(owner_user_id, relation_type)
+            if related_persons:
+                return related_persons[0]
 
         return None
 

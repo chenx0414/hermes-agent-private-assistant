@@ -61,17 +61,29 @@ class AppUserRepository:
     ) -> dict:
         """Get existing user or create new one if not exists.
 
-        This implements the SELECT-before-INSERT pattern to avoid duplicate
-        usernames, which is critical for cross-session identity resolution.
+        This implements the SELECT-before-INSERT pattern with IntegrityError
+        handling for concurrency safety. If two sessions both SELECT and find
+        no row, the second INSERT will fail with IntegrityError, and we'll
+        just re-select the now-existing row.
         """
         existing = self.get_by_username(username)
         if existing is not None:
             return existing
-        return self.create(
-            username=username,
-            display_name=display_name or username,
-            timezone=timezone,
-        )
+
+        try:
+            return self.create(
+                username=username,
+                display_name=display_name or username,
+                timezone=timezone,
+            )
+        except Exception as e:
+            # Handle race condition: another session created the user between
+            # our SELECT and INSERT. Re-select to get the existing user.
+            if "UNIQUE constraint" in str(e) or "IntegrityError" in type(e).__name__:
+                existing = self.get_by_username(username)
+                if existing is not None:
+                    return existing
+            raise
 
 
 class PersonRepository:
@@ -369,6 +381,33 @@ class MemoryStreamRepository:
               )
             """,
             (owner_user_id, person_a, person_b, person_b, person_a),
+        )
+        columns = [desc[0] for desc in cursor.description]
+        return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+    def find_persons_by_relation(
+        self,
+        owner_user_id: int,
+        relation_type: str,
+    ) -> list[dict]:
+        """Find persons that have a specific relationship type.
+
+        Finds persons via relationship memories that have the given relation_type
+        in their value_json.
+        """
+        cursor = self.conn.execute(
+            """
+            SELECT DISTINCT
+                p.*
+            FROM persons p
+            JOIN current_memory_versions m ON m.related_person_id = p.id
+            JOIN memory_categories c ON c.id = m.category_id
+            WHERE m.owner_user_id = ?
+              AND c.code = 'relationship'
+              AND m.value_json LIKE ?
+              AND p.is_primary = 0
+            """,
+            (owner_user_id, f'%"{relation_type}"%'),
         )
         columns = [desc[0] for desc in cursor.description]
         return [dict(zip(columns, row)) for row in cursor.fetchall()]

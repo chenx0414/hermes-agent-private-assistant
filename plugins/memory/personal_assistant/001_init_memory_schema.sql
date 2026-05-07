@@ -33,7 +33,7 @@ PRAGMA encoding = 'UTF-8';
 
 CREATE TABLE IF NOT EXISTS app_users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    username TEXT NOT NULL,
+    username TEXT NOT NULL UNIQUE,
     display_name TEXT,
     timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
     created_at TEXT NOT NULL DEFAULT (datetime('now')),

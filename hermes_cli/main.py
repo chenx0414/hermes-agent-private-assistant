@@ -9227,6 +9227,9 @@ Examples:
                 formatter_class=__import__("argparse").RawDescriptionHelpFormatter,
             )
             cmd_info["setup_fn"](plugin_parser)
+            handler_fn = cmd_info.get("handler_fn")
+            if callable(handler_fn):
+                plugin_parser.set_defaults(func=handler_fn)
     except Exception as _exc:
         logging.getLogger(__name__).debug("Plugin CLI discovery failed: %s", _exc)
 

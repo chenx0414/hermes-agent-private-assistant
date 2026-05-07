@@ -65,7 +65,7 @@ def register_cli(subparsers) -> None:
 
 def personal_assistant_command(args) -> None:
     """Handler for hermes personal_assistant CLI command."""
-    from beatles_constants import get_hermes_home
+    from hermes_constants import get_hermes_home
 
     hermes_home = get_hermes_home()
     provider = load_memory_provider("personal_assistant")

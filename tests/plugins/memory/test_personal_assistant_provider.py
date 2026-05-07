@@ -151,6 +151,23 @@ class TestProviderToolCalls:
         data = json.loads(result)
         assert "total_memories" in data or "total" in data or "facts" in data or "stats" in data
 
+    def test_action_suggest_uses_repository_memories(self, provider):
+        """suggest action returns a repository-backed suggestion without _profile."""
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "I like jasmine tea",
+            "category": "preference",
+            "locale": "en",
+        })
+
+        result = provider.handle_tool_call("memory", {
+            "action": "suggest",
+            "locale": "en",
+        })
+
+        data = json.loads(result)
+        assert "jasmine tea" in data.get("suggestion", "")
+
 
 class TestProviderLocale:
     """Tests for bilingual support."""

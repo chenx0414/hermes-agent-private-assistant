@@ -383,6 +383,11 @@ def discover_plugin_cli_commands() -> List[dict]:
                 with open(yaml_file) as f:
                     meta = yaml.safe_load(f) or {}
                 desc = meta.get("description", "")
+                if isinstance(desc, dict):
+                    desc = desc.get("en") or next(
+                        (value for value in desc.values() if isinstance(value, str)),
+                        "",
+                    )
                 if desc:
                     help_text = desc
                     description = desc

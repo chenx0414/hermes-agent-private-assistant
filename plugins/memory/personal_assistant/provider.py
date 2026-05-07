@@ -18,7 +18,7 @@ from .i18n import (
     auto_detect_locale,
 )
 from .learning import extract_facts_from_text, is_duplicate_content, infer_category_from_keywords
-from .profile import FactType, UserProfile
+from .profile import Fact, FactType, UserProfile
 from .repositories import (
     AppUserRepository,
     PersonRepository,
@@ -239,8 +239,9 @@ class PersonalAssistantProvider(MemoryProvider):
 
     def _detect_locale(self) -> str:
         """Detect locale from profile or environment."""
-        if self._profile and self._profile.locale_preference != "auto":
-            return self._profile.locale_preference
+        profile = getattr(self, "_profile", None)
+        if profile and profile.locale_preference != "auto":
+            return profile.locale_preference
         return auto_detect_locale()
 
     def on_turn_start(self, turn_number: int, message: str, **kwargs) -> None:
@@ -251,9 +252,10 @@ class PersonalAssistantProvider(MemoryProvider):
         """Return bilingual system prompt with memory context."""
         if not self._initialized:
             return ""
+        facts = self._active_facts_from_repositories()
         return build_system_prompt(
             locale=self._locale,
-            fact_count=0,  # TODO: get actual count from repositories
+            fact_count=len(facts),
         )
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
@@ -308,10 +310,7 @@ class PersonalAssistantProvider(MemoryProvider):
         day_of_week: str = "",
     ) -> str:
         """Generate proactive suggestions based on user profile and time patterns."""
-        if not self._profile:
-            return ""
-
-        active_facts = [f for f in self._profile.facts if f.is_active]
+        active_facts = self._active_facts_from_repositories()
         if not active_facts:
             return ""
 
@@ -336,6 +335,54 @@ class PersonalAssistantProvider(MemoryProvider):
         if self._locale == "zh" and suggestions_zh:
             return suggestions_zh[0]
         return suggestions_en[0] if suggestions_en else ""
+
+    def _active_facts_from_repositories(self) -> list[Fact]:
+        """Load active facts from the repository-backed memory stream schema."""
+        if not self._initialized:
+            return []
+
+        try:
+            user = self._get_or_create_user(self._session_id)
+            person = self._get_or_create_primary_person(self._session_id)
+            streams = self._stream_repo.get_current_memories(
+                owner_user_id=user["id"],
+                subject_person_id=person["id"],
+            )
+        except Exception:
+            return []
+
+        facts: list[Fact] = []
+        for stream in streams:
+            try:
+                value_json = json.loads(stream.get("value_json") or "{}")
+            except Exception:
+                value_json = {}
+
+            content = value_json.get("content", {})
+            if not content:
+                continue
+
+            timestamp = stream.get("recorded_at") or stream.get("valid_from")
+            try:
+                updated_at = datetime.fromisoformat(timestamp) if timestamp else datetime.now()
+            except ValueError:
+                updated_at = datetime.now()
+
+            facts.append(
+                Fact(
+                    id=str(stream.get("version_id") or stream.get("stream_id") or ""),
+                    category=category_code_to_fact_type(stream.get("category_code", "personal_basic")),
+                    content=dict(content),
+                    tags=list(value_json.get("tags", [])),
+                    trust_score=float(value_json.get("trust_score", stream.get("confidence") or 1.0)),
+                    source_turn=int(value_json.get("source_turn", 0)),
+                    created_at=updated_at,
+                    updated_at=updated_at,
+                    is_active=True,
+                )
+            )
+
+        return facts
 
     def _collect_habit_suggestions(
         self, sorted_facts: list, time_of_day: str, day_of_week: str,

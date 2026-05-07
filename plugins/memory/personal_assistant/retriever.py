@@ -188,8 +188,12 @@ class MemoryRetriever:
 
                     for fts_row in fts_results:
                         sid = fts_row["stream_id"]
+                        # Record fts_rank before enrichment (enriched row loses it)
+                        fts_row_rank = fts_row.get("fts_rank", 0)
                         if sid in enriched_map:
-                            fts_candidates.append(enriched_map[sid])
+                            enriched = dict(enriched_map[sid])
+                            enriched["fts_rank"] = fts_row_rank
+                            fts_candidates.append(enriched)
                         else:
                             fts_candidates.append(fts_row)
 
@@ -233,8 +237,6 @@ class MemoryRetriever:
                 scored.append((score, result))
 
         scored.sort(key=lambda x: x[0], reverse=True)
-        return [r for _, r in scored[:limit]]
-
         return [r for _, r in scored[:limit]]
 
     def list_current(
@@ -418,7 +420,6 @@ class MemoryRetriever:
         subject_id = row.get("subject_person_id")
         related_id = row.get("related_person_id")
         category_code = row.get("category_code", "")
-        title = row.get("title", "").lower()
         summary = row.get("summary", "").lower()
         value_json_str = row.get("value_json", "{}")
         if isinstance(value_json_str, str):
@@ -503,15 +504,22 @@ class MemoryRetriever:
         # Ensure non-negative
         score = max(0.0, score)
 
-        # Filter: if query is non-empty, require at least one structural or text match
-        if query_terms and not reasons:
-            # No structural or text match - give small partial score if title/summary has any overlap
-            has_text = any(
-                term.lower() in title or term.lower() in summary or term.lower() in value_json_lower
-                for term in query_terms
+        # Filter: if query has text terms AND no structural filter (person, relationship mode),
+        # require at least one text match (summary, content, or FTS).
+        # When person or relationship mode IS set, category match is valid without text.
+        # This prevents "日料" (pure category, no person) from returning category-only matches,
+        # while allowing "Emma" (person is structural) or "relationship" (mode is structural).
+        if query_terms:
+            has_structural = (
+                resolution.subject_person_id is not None
+                or resolution.related_person_id is not None
+                or resolution.mode == "relationship"
             )
-            if not has_text:
-                return (0.0, ())
+            if not has_structural:
+                text_reasons = {"summary", "content", "fts"}
+                has_text_match = any(r in text_reasons for r in reasons)
+                if not has_text_match:
+                    return (0.0, ())
 
         return (score, tuple(reasons))
 

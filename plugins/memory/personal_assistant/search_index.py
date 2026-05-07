@@ -131,10 +131,21 @@ def build_fts_query(query: str) -> str | None:
     - Only allow alphanumeric tokens and CJK characters
     - Reject FTS operators injected by user (", ', NEAR, AND, OR, NOT, etc.)
     - Prefix matching for English tokens
+    - CJK n-gram expansion for short-term Chinese matching
+
+    Per spec section 8.2:
+    - Generate CJK n-grams for Chinese tokens
+    - Filter common stop words before n-gram generation
     - Return None if no valid tokens
     """
     if not query or not query.strip():
         return None
+
+    # Stop words to filter before n-gram generation (spec section 8.2)
+    stop_words: set[str] = {
+        "我", "我的", "什么", "是谁", "喜欢什么", "怎么样",
+        "关系", "吗", "呢", "的", "了",
+    }
 
     # Characters to strip (FTS operators and punctuation)
     strip_chars = re.compile(r'["\'():\*\^]|NEAR|AND|OR|NOT|NOT', re.IGNORECASE)
@@ -149,15 +160,28 @@ def build_fts_query(query: str) -> str | None:
         if not token:
             continue
         # Check if token is valid: alphanumeric + CJK mix
-        # Valid if it contains at least one letter/digit or CJK char
         is_valid = bool(re.search(r"[\w一-鿿]", token))
         if not is_valid:
             continue
+
+        # Filter stop words for CJK tokens
+        if token in stop_words:
+            continue
+
         # Prefix match for ASCII tokens (English words)
         if token.isascii():
             valid_tokens.append(f'"{token}"*')
         else:
-            valid_tokens.append(f'"{token}"')
+            # Chinese token: generate n-grams for short-term matching
+            # Generate bigrams and trigrams for CJK sequences
+            cjk_ngrams = build_cjk_ngrams(token, min_n=2, max_n=3)
+            if cjk_ngrams:
+                # Add each n-gram as a separate quoted term
+                for gram in cjk_ngrams.split():
+                    valid_tokens.append(f'"{gram}"')
+            else:
+                # Fallback: use original token
+                valid_tokens.append(f'"{token}"')
 
     if not valid_tokens:
         return None
@@ -243,14 +267,14 @@ class MemorySearchIndexRepository:
         else:
             value_json = value_json_raw
 
-        # content_text
+        # content_text: version-level content only (NOT stream title, which is static)
+        # Per spec: content.en + content.zh + selected scalar values from value_json
+        # The stream title is not included because it doesn't change on version update
         content_text = extract_content_text(value_json)
 
-        # Also include title and summary
-        title_text = row.get("title", "")
+        # summary is version-level (v.summary from memory_versions)
+        # Include it for text matching since it reflects the current version
         summary_text = row.get("summary", "")
-        if title_text:
-            content_text = f"{title_text} {content_text}"
         if summary_text:
             content_text = f"{content_text} {summary_text}"
 
@@ -290,8 +314,11 @@ class MemorySearchIndexRepository:
         category_text = " ".join(cat_parts)
 
         # cjk_text: generate n-grams from content_text + person_text + title
+        # Note: title is included in cjk_text for searching but NOT in content_text
+        # content_text uses only version-level fields (value_json + summary)
+        title_for_search = row.get("title", "") or ""
         all_text = " ".join(
-            filter(None, [content_text, person_text, title_text, summary_text])
+            filter(None, [content_text, person_text, title_for_search, summary_text])
         )
         cjk_text = build_cjk_ngrams(all_text)
 

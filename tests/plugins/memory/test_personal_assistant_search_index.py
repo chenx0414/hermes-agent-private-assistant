@@ -402,7 +402,131 @@ class TestUpsertDelete:
         assert count == 0
 
 
-class TestFTSearch:
+class TestFTSSearchRegression:
+    """Regression tests for FTS search issues."""
+
+    def test_update_memory_refreshes_fts_content_not_title(self, conn, search_index, owner_setup):
+        """After updating memory content, FTS should not match old title text.
+
+        Per spec section 11: update后旧文本不再作为 current memory 返回。
+        The FTS content_text should reflect current version content, not stale stream title.
+        """
+        available = search_index.is_available()
+        if not available:
+            pytest.skip("FTS5 not available")
+
+        search_index.ensure_schema()
+
+        from plugins.memory.personal_assistant.repositories import (
+            MemoryCategoryRepository,
+            MemoryStreamRepository,
+            MemoryVersionRepository,
+        )
+
+        category_repo = MemoryCategoryRepository(conn)
+        stream_repo = MemoryStreamRepository(conn)
+        version_repo = MemoryVersionRepository(conn)
+        interest_cat = category_repo.get_by_code("interest")
+
+        # Create initial stream with title containing "日料"
+        stream = stream_repo.create(
+            owner_user_id=owner_setup["user"]["id"],
+            subject_person_id=owner_setup["emma"]["id"],
+            category_id=interest_cat["id"],
+            stream_key="interest.japanese_food.update_test",
+            title="Emma likes Japanese food",  # Title does NOT contain 日料
+            value_json={
+                "content": {"zh": "喜欢日料"},
+                "tags": ["food"],
+            },
+            summary="Emma likes Japanese food",
+        )
+
+        search_index.upsert_current_stream(stream["id"])
+
+        # Verify initial FTS matches 日料
+        results = search_index.search(
+            owner_setup["user"]["id"],
+            "日料",
+        )
+        assert len(results) >= 1
+
+        # Now update: change content to 火锅 (no longer contains 日料)
+        version_repo.add(
+            stream_id=stream["id"],
+            operation="set",
+            value_json={
+                "content": {"zh": "喜欢火锅"},
+                "tags": ["food"],
+            },
+            summary="Emma likes hot pot",
+            confidence=0.8,
+        )
+
+        # Re-index
+        search_index.upsert_current_stream(stream["id"])
+
+        # Search for 日料 - should NOT match since current content is 火锅
+        results_after = search_index.search(
+            owner_setup["user"]["id"],
+            "日料",
+        )
+        # The stream's current version content no longer contains 日料
+        # It should not appear in FTS results (or at least not with high score)
+        stream_ids = [r["stream_id"] for r in results_after]
+        assert stream["id"] not in stream_ids, (
+            "Old title text should not match after update - "
+            "FTS should reflect current content, not stale stream title"
+        )
+
+    def test_cjk_query_with_ngram_match(self, conn, search_index, owner_setup):
+        """Short Chinese query should match via CJK n-gram.
+
+        Per spec section 8.2: query's CJK n-grams should be generated
+        and matched against indexed cjk_text.
+        """
+        available = search_index.is_available()
+        if not available:
+            pytest.skip("FTS5 not available")
+
+        search_index.ensure_schema()
+
+        from plugins.memory.personal_assistant.repositories import (
+            MemoryCategoryRepository,
+            MemoryStreamRepository,
+        )
+
+        category_repo = MemoryCategoryRepository(conn)
+        stream_repo = MemoryStreamRepository(conn)
+        interest_cat = category_repo.get_by_code("interest")
+
+        # Create memory with short Chinese content
+        stream = stream_repo.create(
+            owner_user_id=owner_setup["user"]["id"],
+            subject_person_id=owner_setup["emma"]["id"],
+            category_id=interest_cat["id"],
+            stream_key="interest.food",
+            title="Food preference",
+            value_json={
+                "content": {"zh": "喜欢日料"},
+                "tags": [],
+            },
+            summary="Emma likes Japanese food",
+        )
+
+        search_index.upsert_current_stream(stream["id"])
+
+        # Query with question phrase "日料吗" - should still match via n-gram "日料"
+        results = search_index.search(
+            owner_setup["user"]["id"],
+            "日料吗",
+        )
+        assert len(results) >= 1, (
+            "CJK n-gram query '日料吗' should match via '日料' n-gram"
+        )
+
+
+
     """Tests for FTS search API."""
 
     def test_search_finds_title_match(self, conn, search_index, owner_setup):

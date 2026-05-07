@@ -305,30 +305,36 @@ class IdentityResolver:
         )
 
     def _find_person_by_reference(self, owner_user_id: int, reference: str) -> dict | None:
-        """Find a person by display_name, nickname, or relation reference.
+        """Find a person by display_name, nickname, alias, or relation reference.
 
-        Uses relationship memories to find persons by their relation type.
+        Uses person_aliases table and relationship memories to find persons.
         """
         from .repositories import PersonRepository, MemoryStreamRepository
+        from .alias_resolver import PersonAliasResolver
 
         person_repo = PersonRepository(self.conn)
         stream_repo = MemoryStreamRepository(self.conn)
+
+        # First try: exact match on persons table display_name and nickname
         persons = person_repo.list_by_owner(owner_user_id)
-
         reference_lower = reference.lower()
-
         for person in persons:
-            # Match by display_name (exact match)
             if person.get("display_name", "").lower() == reference_lower:
                 return person
-            # Match by nickname (exact match)
             if person.get("nickname") and person["nickname"].lower() == reference_lower:
                 return person
 
-        # Check if reference matches a known relation type (e.g., "女朋友")
+        # Second try: check person_aliases table via AliasResolver
+        alias_resolver = PersonAliasResolver(self.conn)
+        alias_result = alias_resolver.resolve_reference(owner_user_id, reference, allow_group=False)
+        if alias_result.status == "resolved":
+            person = person_repo.get_by_id(alias_result.person_id)
+            if person is not None:
+                return person
+
+        # Third try: relation type lookup (e.g., "女朋友" -> romantic_partner)
         relation_type = self._map_relation_type(reference)
         if relation_type:
-            # Find person by looking up relationship memories via correct repository
             related_persons = stream_repo.find_persons_by_relation(owner_user_id, relation_type)
             if related_persons:
                 return related_persons[0]

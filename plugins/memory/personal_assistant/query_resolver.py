@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from typing import Any
+    from .alias_resolver import AliasCandidate
 
 from .identity_resolver import RELATION_TYPE_MAP
 
@@ -74,6 +75,7 @@ class MemoryQueryResolution:
     needs_clarification: bool = False
     clarification_prompt: str | None = None
     subject_person_ids: tuple[int, ...] = field(default_factory=tuple)
+    candidates: tuple["AliasCandidate", ...] = field(default_factory=tuple)
 
 
 # =============================================================================
@@ -203,7 +205,7 @@ class MemoryQueryResolver:
             resolved_scope = "person"
 
         # Helper to find person by reference, falling back to relation lookup
-        # Sets clarification_needed and subject_person_ids when alias resolution is ambiguous/group
+        # Sets clarification_needed, subject_person_ids, and candidates when alias resolution is ambiguous/group
         def _find_person(ref: str, allow_group: bool = False) -> dict | None:
             # Try alias_resolver first if available (per spec section 10.1)
             if self._alias_resolver is not None:
@@ -215,13 +217,15 @@ class MemoryQueryResolver:
                     if found:
                         return found
                 elif alias_res.status == "ambiguous":
-                    nonlocal needs_clarification, clarification_prompt
+                    nonlocal needs_clarification, clarification_prompt, candidates
                     needs_clarification = True
                     clarification_prompt = alias_res.clarification_prompt
+                    candidates = alias_res.candidates
                     reasons.append(f"alias '{ref}' is ambiguous")
                     return None
                 elif alias_res.status == "group":
                     # Multiple persons matched (e.g., "同事")
+                    nonlocal subject_person_ids
                     subject_person_ids = alias_res.person_ids
                     reasons.append(f"alias '{ref}' resolved to group ({len(alias_res.person_ids)} persons)")
                     return None
@@ -243,6 +247,7 @@ class MemoryQueryResolver:
         needs_clarification = False
         clarification_prompt: str | None = None
         subject_person_ids: list[int] = []
+        candidates: list = []
 
         # Only resolve non-primary person if scope != 'primary'
         if resolved_subject_id is None and scope != "primary":
@@ -332,6 +337,7 @@ class MemoryQueryResolver:
             needs_clarification=needs_clarification,
             clarification_prompt=clarification_prompt,
             subject_person_ids=tuple(subject_person_ids),
+            candidates=tuple(candidates),
         )
 
     def _contains_keywords(self, text: str, keywords: set[str]) -> bool:

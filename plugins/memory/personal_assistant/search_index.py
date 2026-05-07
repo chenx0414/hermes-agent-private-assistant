@@ -207,6 +207,16 @@ class MemorySearchIndexRepository:
     def __init__(self, conn: "Any") -> None:
         self.conn = conn
         self._available: bool | None = None
+        self._has_alias_table: bool | None = None
+
+    def _has_person_aliases_table(self) -> bool:
+        """Check if person_aliases table exists (graceful degradation)."""
+        if self._has_alias_table is None:
+            cursor = self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='person_aliases'"
+            )
+            self._has_alias_table = cursor.fetchone() is not None
+        return self._has_alias_table
 
     def is_available(self) -> bool:
         """Return True if FTS5 is available in this SQLite build.
@@ -284,16 +294,23 @@ class MemorySearchIndexRepository:
         # tags_text
         tags_text = extract_tags_text(value_json)
 
-        # person_text: subject + related names
+        # person_text: subject + related names + aliases
+        # Per spec section 11.5: person_text includes active aliases for recall
         person_parts: list[str] = []
         if row.get("subject_display_name"):
             person_parts.append(row["subject_display_name"])
         if row.get("subject_nickname"):
             person_parts.append(row["subject_nickname"])
+        # Include active alias norms for subject person
+        if row.get("subject_alias_text"):
+            person_parts.append(row["subject_alias_text"])
         if row.get("related_display_name"):
             person_parts.append(row["related_display_name"])
         if row.get("related_nickname"):
             person_parts.append(row["related_nickname"])
+        # Include active alias norms for related person
+        if row.get("related_alias_text"):
+            person_parts.append(row["related_alias_text"])
         person_text = " ".join(person_parts)
 
         # relation_text
@@ -373,9 +390,28 @@ class MemorySearchIndexRepository:
             self.conn.execute("DELETE FROM memory_search_fts")
 
         # Fetch current memories from view
+        # Includes active aliases for subject and related persons (per spec section 11.5)
+        if self._has_person_aliases_table():
+            alias_subqueries = """,COALESCE((
+                    SELECT GROUP_CONCAT(DISTINCT pa.alias_norm || ' ')
+                    FROM person_aliases pa
+                    WHERE pa.person_id = m.subject_person_id
+                      AND pa.is_active = 1
+                      AND pa.owner_user_id = m.owner_user_id
+                ), '') AS subject_alias_text,
+                COALESCE((
+                    SELECT GROUP_CONCAT(DISTINCT pa.alias_norm || ' ')
+                    FROM person_aliases pa
+                    WHERE pa.person_id = m.related_person_id
+                      AND pa.is_active = 1
+                      AND pa.owner_user_id = m.owner_user_id
+                ), '') AS related_alias_text"""
+        else:
+            alias_subqueries = ""
+
         if owner_user_id is not None:
             cursor = self.conn.execute(
-                """
+                f"""
                 SELECT
                     m.stream_id,
                     m.version_id,
@@ -394,6 +430,7 @@ class MemorySearchIndexRepository:
                     rp.nickname AS related_nickname,
                     c.code AS category_code,
                     c.name AS category_name
+                    {alias_subqueries}
                 FROM current_memory_versions m
                 JOIN persons sp ON sp.id = m.subject_person_id
                 LEFT JOIN persons rp ON rp.id = m.related_person_id
@@ -404,7 +441,7 @@ class MemorySearchIndexRepository:
             )
         else:
             cursor = self.conn.execute(
-                """
+                f"""
                 SELECT
                     m.stream_id,
                     m.version_id,
@@ -423,6 +460,7 @@ class MemorySearchIndexRepository:
                     rp.nickname AS related_nickname,
                     c.code AS category_code,
                     c.name AS category_name
+                    {alias_subqueries}
                 FROM current_memory_versions m
                 JOIN persons sp ON sp.id = m.subject_person_id
                 LEFT JOIN persons rp ON rp.id = m.related_person_id
@@ -474,34 +512,79 @@ class MemorySearchIndexRepository:
 
         self.ensure_schema()
 
-        # Get current version with context
-        cursor = self.conn.execute(
-            """
-            SELECT
-                m.stream_id,
-                m.version_id,
-                m.owner_user_id,
-                m.subject_person_id,
-                m.related_person_id,
-                m.title,
-                m.summary,
-                m.value_json,
-                m.recorded_at,
-                m.valid_from,
-                sp.display_name AS subject_display_name,
-                sp.nickname AS subject_nickname,
-                rp.display_name AS related_display_name,
-                rp.nickname AS related_nickname,
-                c.code AS category_code,
-                c.name AS category_name
-            FROM current_memory_versions m
-            JOIN persons sp ON sp.id = m.subject_person_id
-            LEFT JOIN persons rp ON rp.id = m.related_person_id
-            JOIN memory_categories c ON c.id = m.category_id
-            WHERE m.stream_id = ?
-            """,
-            (stream_id,),
-        )
+        # Get current version with context + active aliases for subject and related persons
+        if self._has_person_aliases_table():
+            cursor = self.conn.execute(
+                """
+                SELECT
+                    m.stream_id,
+                    m.version_id,
+                    m.owner_user_id,
+                    m.subject_person_id,
+                    m.related_person_id,
+                    m.title,
+                    m.summary,
+                    m.value_json,
+                    m.recorded_at,
+                    m.valid_from,
+                    sp.display_name AS subject_display_name,
+                    sp.nickname AS subject_nickname,
+                    rp.display_name AS related_display_name,
+                    rp.nickname AS related_nickname,
+                    c.code AS category_code,
+                    c.name AS category_name,
+                    COALESCE((
+                        SELECT GROUP_CONCAT(DISTINCT pa.alias_norm || ' ')
+                        FROM person_aliases pa
+                        WHERE pa.person_id = m.subject_person_id
+                          AND pa.is_active = 1
+                          AND pa.owner_user_id = m.owner_user_id
+                    ), '') AS subject_alias_text,
+                    COALESCE((
+                        SELECT GROUP_CONCAT(DISTINCT pa.alias_norm || ' ')
+                        FROM person_aliases pa
+                        WHERE pa.person_id = m.related_person_id
+                          AND pa.is_active = 1
+                          AND pa.owner_user_id = m.owner_user_id
+                    ), '') AS related_alias_text
+                FROM current_memory_versions m
+                JOIN persons sp ON sp.id = m.subject_person_id
+                LEFT JOIN persons rp ON rp.id = m.related_person_id
+                JOIN memory_categories c ON c.id = m.category_id
+                WHERE m.stream_id = ?
+                """,
+                (stream_id,),
+            )
+        else:
+            cursor = self.conn.execute(
+                """
+                SELECT
+                    m.stream_id,
+                    m.version_id,
+                    m.owner_user_id,
+                    m.subject_person_id,
+                    m.related_person_id,
+                    m.title,
+                    m.summary,
+                    m.value_json,
+                    m.recorded_at,
+                    m.valid_from,
+                    sp.display_name AS subject_display_name,
+                    sp.nickname AS subject_nickname,
+                    rp.display_name AS related_display_name,
+                    rp.nickname AS related_nickname,
+                    c.code AS category_code,
+                    c.name AS category_name,
+                    '' AS subject_alias_text,
+                    '' AS related_alias_text
+                FROM current_memory_versions m
+                JOIN persons sp ON sp.id = m.subject_person_id
+                LEFT JOIN persons rp ON rp.id = m.related_person_id
+                JOIN memory_categories c ON c.id = m.category_id
+                WHERE m.stream_id = ?
+                """,
+                (stream_id,),
+            )
         columns = [desc[0] for desc in cursor.description]
         row = cursor.fetchone()
         if row is None:

@@ -860,3 +860,278 @@ class MemoryVersionRepository:
             return None
         columns = [desc[0] for desc in cursor.description]
         return dict(zip(columns, row))
+
+
+# =============================================================================
+# Alias Normalization
+# =============================================================================
+
+
+def normalize_alias(alias: str) -> str:
+    """Normalize an alias for consistent matching.
+
+    Per spec section 7:
+    - Strips leading/trailing whitespace
+    - Folds multiple whitespace to single space
+    - Converts full-width space to half-width
+    - Converts smart quotes to ASCII
+    - Strips trailing punctuation
+    - Lowercases ASCII letters
+    - Strips possessive 's / '
+    """
+    import re
+
+    if not alias:
+        return ""
+
+    result = alias
+
+    # Normalize smart quotes
+    result = result.replace("‘", "'").replace("’", "'")  # ' '
+    result = result.replace("“", '"').replace("”", '"')  # " "
+
+    # Normalize full-width space to half-width
+    result = result.replace("　", " ")
+
+    # Strip leading/trailing whitespace
+    result = result.strip()
+
+    # Fold multiple whitespace to single space
+    result = re.sub(r"\s+", " ", result)
+
+    # Lowercase ASCII letters only (Chinese unchanged)
+    lower_parts = []
+    for char in result:
+        code = ord(char)
+        if 0x41 <= code <= 0x5A:  # A-Z
+            lower_parts.append(chr(code + 0x20))
+        else:
+            lower_parts.append(char)
+    result = "".join(lower_parts)
+
+    # Strip trailing punctuation (common sentence endings)
+    result = result.rstrip("，。！？,.!?")
+
+    # Strip possessive: Emma's / Emma' -> emma
+    result = re.sub(r"'?s$", "", result, flags=re.IGNORECASE)
+
+    return result
+
+
+# =============================================================================
+# Person Alias Repository
+# =============================================================================
+
+
+class PersonAliasRepository:
+    """Repository for person_aliases table."""
+
+    def __init__(self, conn: Any) -> None:
+        self.conn = conn
+
+    def create(
+        self,
+        owner_user_id: int,
+        person_id: int,
+        alias: str,
+        alias_type: str,
+        *,
+        relation_type: str | None = None,
+        confidence: float = 1.0,
+        source_type: str | None = None,
+        source_ref: str | None = None,
+    ) -> dict:
+        """Create a new person alias.
+
+        Raises IntegrityError if duplicate (same person + same alias_norm + same alias_type).
+        """
+        alias_norm = normalize_alias(alias)
+        cursor = self.conn.execute(
+            """
+            INSERT INTO person_aliases (
+                owner_user_id, person_id, alias, alias_norm, alias_type,
+                relation_type, confidence, source_type, source_ref
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                owner_user_id,
+                person_id,
+                alias,
+                alias_norm,
+                alias_type,
+                relation_type,
+                confidence,
+                source_type,
+                source_ref,
+            ),
+        )
+        self.conn.commit()
+        return self.get_by_id(cursor.lastrowid)
+
+    def get_or_create(
+        self,
+        owner_user_id: int,
+        person_id: int,
+        alias: str,
+        alias_type: str,
+        *,
+        relation_type: str | None = None,
+        confidence: float = 1.0,
+        source_type: str | None = None,
+        source_ref: str | None = None,
+    ) -> dict:
+        """Get existing alias or create if not exists.
+
+        Idempotent: returns existing record if same person + alias_norm + alias_type exists.
+        """
+        alias_norm = normalize_alias(alias)
+        # Try to find existing
+        cursor = self.conn.execute(
+            """
+            SELECT * FROM person_aliases
+            WHERE owner_user_id = ?
+              AND person_id = ?
+              AND alias_norm = ?
+              AND alias_type = ?
+              AND COALESCE(relation_type, '') = COALESCE(?, '')
+            LIMIT 1
+            """,
+            (owner_user_id, person_id, alias_norm, alias_type, relation_type),
+        )
+        row = cursor.fetchone()
+        if row is not None:
+            columns = [desc[0] for desc in cursor.description]
+            return dict(zip(columns, row))
+
+        return self.create(
+            owner_user_id=owner_user_id,
+            person_id=person_id,
+            alias=alias,
+            alias_type=alias_type,
+            relation_type=relation_type,
+            confidence=confidence,
+            source_type=source_type,
+            source_ref=source_ref,
+        )
+
+    def get_by_id(self, alias_id: int) -> dict | None:
+        """Get alias by ID."""
+        cursor = self.conn.execute(
+            "SELECT * FROM person_aliases WHERE id = ?", (alias_id,)
+        )
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        columns = [desc[0] for desc in cursor.description]
+        return dict(zip(columns, row))
+
+    def find_by_alias(
+        self,
+        owner_user_id: int,
+        alias: str,
+        *,
+        active_only: bool = True,
+    ) -> list[dict]:
+        """Find all aliases matching the given normalized alias for an owner.
+
+        Returns list of alias records (potentially multiple persons).
+        """
+        alias_norm = normalize_alias(alias)
+        if active_only:
+            cursor = self.conn.execute(
+                """
+                SELECT * FROM person_aliases
+                WHERE owner_user_id = ?
+                  AND alias_norm = ?
+                  AND is_active = 1
+                ORDER BY confidence DESC, id ASC
+                """,
+                (owner_user_id, alias_norm),
+            )
+        else:
+            cursor = self.conn.execute(
+                """
+                SELECT * FROM person_aliases
+                WHERE owner_user_id = ?
+                  AND alias_norm = ?
+                ORDER BY confidence DESC, id ASC
+                """,
+                (owner_user_id, alias_norm),
+            )
+        columns = [desc[0] for desc in cursor.description]
+        return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+    def list_by_person(
+        self,
+        owner_user_id: int,
+        person_id: int,
+        *,
+        active_only: bool = True,
+    ) -> list[dict]:
+        """List all aliases for a person."""
+        if active_only:
+            cursor = self.conn.execute(
+                """
+                SELECT * FROM person_aliases
+                WHERE owner_user_id = ?
+                  AND person_id = ?
+                  AND is_active = 1
+                ORDER BY alias_type, id
+                """,
+                (owner_user_id, person_id),
+            )
+        else:
+            cursor = self.conn.execute(
+                """
+                SELECT * FROM person_aliases
+                WHERE owner_user_id = ?
+                  AND person_id = ?
+                ORDER BY alias_type, id
+                """,
+                (owner_user_id, person_id),
+            )
+        columns = [desc[0] for desc in cursor.description]
+        return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+    def list_by_relation_type(
+        self,
+        owner_user_id: int,
+        relation_type: str,
+        *,
+        active_only: bool = True,
+    ) -> list[dict]:
+        """List all aliases of alias_type=relation for a given relation_type."""
+        if active_only:
+            cursor = self.conn.execute(
+                """
+                SELECT * FROM person_aliases
+                WHERE owner_user_id = ?
+                  AND alias_type = 'relation'
+                  AND relation_type = ?
+                  AND is_active = 1
+                ORDER BY confidence DESC, id ASC
+                """,
+                (owner_user_id, relation_type),
+            )
+        else:
+            cursor = self.conn.execute(
+                """
+                SELECT * FROM person_aliases
+                WHERE owner_user_id = ?
+                  AND alias_type = 'relation'
+                  AND relation_type = ?
+                ORDER BY confidence DESC, id ASC
+                """,
+                (owner_user_id, relation_type),
+            )
+        columns = [desc[0] for desc in cursor.description]
+        return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+    def deactivate(self, alias_id: int) -> None:
+        """Mark an alias as inactive (soft delete)."""
+        self.conn.execute(
+            "UPDATE person_aliases SET is_active = 0 WHERE id = ?",
+            (alias_id,),
+        )
+        self.conn.commit()

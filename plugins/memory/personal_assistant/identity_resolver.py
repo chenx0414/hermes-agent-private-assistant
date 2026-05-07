@@ -61,11 +61,13 @@ class IdentityResolution:
 
     Attributes:
         owner_user_id: The owner user's ID
-        subject_person_id: The resolved subject person's ID (None if needs_clarification)
+        subject_person_id: The resolved subject person's ID (None if needs_clarification or new person)
         related_person_id: Optional related person ID (for relationship memories)
         needs_clarification: Whether we need to ask user for more info
         clarification_prompt: The prompt to show if clarification needed
         relation_type: The relation type if known (e.g., "friend", "colleague")
+        person_name: The person's display name if a new person needs to be created
+        person_reference: The original reference used (e.g., "女朋友") for lookup
         reason: Human-readable reason for this resolution
     """
 
@@ -75,6 +77,8 @@ class IdentityResolution:
     needs_clarification: bool
     clarification_prompt: str | None
     relation_type: str | None
+    person_name: str | None
+    person_reference: str | None
     reason: str
 
 
@@ -129,6 +133,8 @@ class IdentityResolver:
                     needs_clarification=False,
                     clarification_prompt=None,
                     relation_type=None,
+                    person_name=None,
+                    person_reference=person_name,
                     reason=f"Reused existing person: {person_name}",
                 )
 
@@ -143,6 +149,8 @@ class IdentityResolver:
                 needs_clarification=False,
                 clarification_prompt=None,
                 relation_type=relation_type,
+                person_name=person_name,
+                person_reference=relation,
                 reason=f"New person with relation: {person_name} ({relation_type})",
             )
 
@@ -155,6 +163,8 @@ class IdentityResolver:
                 needs_clarification=True,
                 clarification_prompt=self._build_clarification_prompt(person_name, relation),
                 relation_type=None,
+                person_name=person_name,
+                person_reference=person_name,
                 reason=f"New person needs clarification: {person_name}",
             )
 
@@ -219,6 +229,8 @@ class IdentityResolver:
                 needs_clarification=True,
                 clarification_prompt="Primary person not found. Please provide your name.",
                 relation_type=None,
+                person_name=None,
+                person_reference=None,
                 reason="Primary person not found",
             )
 
@@ -229,6 +241,8 @@ class IdentityResolver:
             needs_clarification=False,
             clarification_prompt=None,
             relation_type=None,
+            person_name=None,
+            person_reference=None,
             reason="Resolved to primary person",
         )
 

@@ -26,6 +26,7 @@ from .repositories import (
     MemoryStreamRepository,
     MemoryVersionRepository,
 )
+from .identity_resolver import IdentityResolver
 from .category_mapper import fact_type_to_category_code, category_code_to_fact_type
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,7 @@ class PersonalAssistantProvider(MemoryProvider):
         self._category_repo: Optional[MemoryCategoryRepository] = None
         self._stream_repo: Optional[MemoryStreamRepository] = None
         self._version_repo: Optional[MemoryVersionRepository] = None
+        self._identity_resolver: Optional[IdentityResolver] = None
         self._lock = threading.RLock()
         self._initialized = False
         self._locale = DEFAULT_LOCALE
@@ -128,6 +130,9 @@ class PersonalAssistantProvider(MemoryProvider):
         self._category_repo = MemoryCategoryRepository(self._conn)
         self._stream_repo = MemoryStreamRepository(self._conn)
         self._version_repo = MemoryVersionRepository(self._conn)
+
+        # Initialize identity resolver
+        self._identity_resolver = IdentityResolver(self._conn)
 
     def _run_migrations(self) -> None:
         """Run schema migrations if needed.
@@ -287,15 +292,61 @@ class PersonalAssistantProvider(MemoryProvider):
         trust_score: float,
         source_turn: int,
         user_id: str,
-    ) -> str:
-        """Save a fact using repositories. Returns fact_id (version_id)."""
-        # Get or create user and primary person
+        input_text: str = "",
+        extracted_fact: dict | None = None,
+    ) -> dict:
+        """Save a fact using repositories with identity resolution.
+
+        Returns:
+            dict with 'success', 'fact_id' or 'needs_clarification', 'clarification_prompt'
+        """
+        # Get owner
         user = self._get_or_create_user(user_id)
-        person = self._get_or_create_primary_person(user_id)
+
+        # Resolve subject person via IdentityResolver
+        resolution = self._identity_resolver.resolve(
+            owner_user_id=user["id"],
+            input_text=input_text,
+            extracted_fact=extracted_fact,
+        )
+
+        # Handle clarification needed
+        if resolution.needs_clarification:
+            return {
+                "success": False,
+                "needs_clarification": True,
+                "clarification_prompt": resolution.clarification_prompt,
+            }
+
+        # Determine subject_person_id
+        subject_person_id = resolution.subject_person_id
+
+        # If no subject_person_id but we have person_name and relation_type, create new person
+        if subject_person_id is None and resolution.person_name and resolution.relation_type:
+            new_person = self._create_related_person(
+                owner_user_id=user["id"],
+                display_name=resolution.person_name,
+                relation_type=resolution.relation_type,
+            )
+            subject_person_id = new_person["id"]
+
+            # Ensure relationship memory is created
+            primary_person = self._get_or_create_primary_person(user_id)
+            self._ensure_relationship_memory(
+                owner_user_id=user["id"],
+                primary_person_id=primary_person["id"],
+                related_person_id=subject_person_id,
+                relation_type=resolution.relation_type,
+            )
+
+        # Fallback to primary person if still no subject
+        if subject_person_id is None:
+            primary_person = self._get_or_create_primary_person(user_id)
+            subject_person_id = primary_person["id"]
 
         # Get or create stream
         title = content.get("en", content.get("zh", ""))
-        stream = self._get_or_create_stream(person["id"], category_code, title)
+        stream = self._get_or_create_stream(subject_person_id, category_code, title)
 
         # Prepare value_json
         value_json = {
@@ -316,7 +367,69 @@ class PersonalAssistantProvider(MemoryProvider):
             observed_at=datetime.now().isoformat(),
         )
 
-        return str(version["id"])
+        return {
+            "success": True,
+            "fact_id": str(version["id"]),
+        }
+
+    def _create_related_person(
+        self,
+        owner_user_id: int,
+        display_name: str,
+        relation_type: str,
+    ) -> dict:
+        """Create a new non-primary person for a relationship."""
+        return self._person_repo.create(
+            owner_user_id=owner_user_id,
+            display_name=display_name,
+            is_primary=False,
+        )
+
+    def _ensure_relationship_memory(
+        self,
+        owner_user_id: int,
+        primary_person_id: int,
+        related_person_id: int,
+        relation_type: str,
+    ) -> dict | None:
+        """Create a relationship memory between primary person and related person."""
+        # Get or check if relationship stream already exists
+        streams = self._stream_repo.get_current_memories(
+            owner_user_id=owner_user_id,
+            subject_person_id=primary_person_id,
+            category_code="relationship",
+        )
+
+        for stream in streams:
+            if stream.get("related_person_id") == related_person_id:
+                return stream  # Already exists
+
+        # Get relationship category
+        category = self._category_repo.get_by_code("relationship")
+        if category is None:
+            logger.warning("Relationship category not found in database")
+            return None
+
+        # Create relationship memory stream
+        stream_key = f"relationship.{relation_type}.{related_person_id}"
+        title = f"Relationship with {relation_type}"
+
+        value_json = {
+            "relation_type": relation_type,
+            "status": "active",
+            "notes": "",
+        }
+
+        return self._stream_repo.create(
+            owner_user_id=owner_user_id,
+            subject_person_id=primary_person_id,
+            related_person_id=related_person_id,
+            category_id=category["id"],
+            stream_key=stream_key,
+            title=title,
+            value_json=value_json,
+            summary=title,
+        )
 
     def _detect_locale(self) -> str:
         """Detect locale from profile or environment."""
@@ -553,14 +666,22 @@ class PersonalAssistantProvider(MemoryProvider):
             # learning module returns category_code as string (e.g., "interest")
             category_code = fact_data["category"]
 
-            self._save_fact_via_repositories(
+            result = self._save_fact_via_repositories(
                 content=fact_data["content"],
                 category_code=category_code,
                 tags=fact_data["tags"],
                 trust_score=fact_data["trust_score"],
                 source_turn=fact_data["source_turn"],
                 user_id=user_id,
+                input_text=user_content,
+                extracted_fact=fact_data,
             )
+
+            if result.get("needs_clarification"):
+                logger.debug(
+                    "Skipping unresolved other-person memory: %s",
+                    result["clarification_prompt"],
+                )
 
         if facts:
             logger.debug("Extracted %d facts from turn %d", len(facts), self._turn_count)
@@ -611,6 +732,14 @@ class PersonalAssistantProvider(MemoryProvider):
                             "type": "string",
                             "enum": ["en", "zh"],
                             "description": get_tool_description("param_locale", self._locale),
+                        },
+                        "person_name": {
+                            "type": "string",
+                            "description": "Name of the person this memory is about (for other-person memories)",
+                        },
+                        "relation": {
+                            "type": "string",
+                            "description": "Relationship to the person (e.g., 女朋友, 同事, 朋友)",
                         },
                         "time_of_day": {
                             "type": "string",
@@ -686,16 +815,38 @@ class PersonalAssistantProvider(MemoryProvider):
         tags = args.get("tags", [])
         trust_score = 0.8  # default
 
-        fact_id = self._save_fact_via_repositories(
+        # Build input_text for identity resolution
+        input_text = content.get("en", "") or content.get("zh", "")
+
+        # Build extracted_fact from optional person_name and relation
+        extracted_fact = None
+        person_name = args.get("person_name")
+        relation = args.get("relation")
+        if person_name or relation:
+            extracted_fact = {
+                "person_name": person_name,
+                "relation": relation,
+            }
+
+        result = self._save_fact_via_repositories(
             content=content,
             category_code=category_code,
             tags=tags,
             trust_score=trust_score,
             source_turn=self._turn_count,
             user_id=self._session_id,
+            input_text=input_text,
+            extracted_fact=extracted_fact,
         )
 
-        return json.dumps({"success": True, "fact_id": fact_id})
+        if result.get("needs_clarification"):
+            return json.dumps({
+                "success": False,
+                "needs_clarification": True,
+                "clarification_prompt": result["clarification_prompt"],
+            })
+
+        return json.dumps({"success": True, "fact_id": result["fact_id"]})
 
     def _action_search(self, args: dict[str, Any], locale: str) -> str:
         """Handle search action using repositories."""

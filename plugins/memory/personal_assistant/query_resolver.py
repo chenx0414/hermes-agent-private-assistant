@@ -54,6 +54,9 @@ class MemoryQueryResolution:
         query_terms: Extracted search terms for text matching
         include_history: Whether to include stream version history
         reasons: Explanation of key resolution decisions
+        needs_clarification: True if alias is ambiguous and needs user clarification
+        clarification_prompt: Prompt to show user when clarification is needed
+        subject_person_ids: Multiple person IDs for group resolution (e.g., all colleagues)
     """
 
     original_query: str
@@ -68,6 +71,9 @@ class MemoryQueryResolution:
     query_terms: tuple[str, ...] = field(default_factory=tuple)
     include_history: bool = False
     reasons: tuple[str, ...] = field(default_factory=tuple)
+    needs_clarification: bool = False
+    clarification_prompt: str | None = None
+    subject_person_ids: tuple[int, ...] = field(default_factory=tuple)
 
 
 # =============================================================================
@@ -122,8 +128,9 @@ class MemoryQueryResolver:
     3. Category inference: keyword-based soft boost
     """
 
-    def __init__(self, conn: "Any") -> None:
+    def __init__(self, conn: "Any", alias_resolver: Any = None) -> None:
         self.conn = conn
+        self._alias_resolver = alias_resolver
 
     def resolve(
         self,
@@ -196,7 +203,30 @@ class MemoryQueryResolver:
             resolved_scope = "person"
 
         # Helper to find person by reference, falling back to relation lookup
-        def _find_person(ref: str) -> dict | None:
+        # Sets clarification_needed and subject_person_ids when alias resolution is ambiguous/group
+        def _find_person(ref: str, allow_group: bool = False) -> dict | None:
+            # Try alias_resolver first if available (per spec section 10.1)
+            if self._alias_resolver is not None:
+                alias_res = self._alias_resolver.resolve_reference(
+                    owner_user_id, ref, allow_group=allow_group
+                )
+                if alias_res.status == "resolved":
+                    found = person_repo.get_by_id(alias_res.person_id)
+                    if found:
+                        return found
+                elif alias_res.status == "ambiguous":
+                    nonlocal needs_clarification, clarification_prompt
+                    needs_clarification = True
+                    clarification_prompt = alias_res.clarification_prompt
+                    reasons.append(f"alias '{ref}' is ambiguous")
+                    return None
+                elif alias_res.status == "group":
+                    # Multiple persons matched (e.g., "同事")
+                    subject_person_ids = alias_res.person_ids
+                    reasons.append(f"alias '{ref}' resolved to group ({len(alias_res.person_ids)} persons)")
+                    return None
+                # alias_res.status == "not_found": fall through to legacy lookup
+
             # Try exact match first
             found = person_repo.find_by_reference(owner_user_id, ref)
             if found:
@@ -209,12 +239,17 @@ class MemoryQueryResolver:
                     return persons[0]
             return None
 
+        # For tracking ambiguous/group alias resolution
+        needs_clarification = False
+        clarification_prompt: str | None = None
+        subject_person_ids: list[int] = []
+
         # Only resolve non-primary person if scope != 'primary'
         if resolved_subject_id is None and scope != "primary":
             # Explicit person_name takes highest priority (works for all modes)
             if person_name:
                 resolved_person_ref = person_name
-                found = _find_person(person_name)
+                found = _find_person(person_name, allow_group=False)
                 if found:
                     resolved_subject_id = found["id"]
                     reasons.append(f"explicit person_name '{person_name}' matched")
@@ -228,7 +263,8 @@ class MemoryQueryResolver:
             if rel_ref:
                 resolved_person_ref = rel_ref  # Keep original casing
                 resolved_relation_type = rel_type
-                found = _find_person(rel_ref)
+                # For relation keywords like "同事", allow_group=True to get all colleagues
+                found = _find_person(rel_ref, allow_group=True)
                 if found:
                     if mode == "relationship":
                         # Relation keyword -> related person in relationship mode
@@ -239,13 +275,16 @@ class MemoryQueryResolver:
                         resolved_subject_id = found["id"]
                         reasons.append(f"relation reference '{rel_ref}' resolved via {rel_type}")
                         resolved_scope = "person"
+                elif subject_person_ids:
+                    # group resolution happened in _find_person
+                    pass  # handled after
 
         # Check for explicit person name references in query
         if resolved_subject_id is None:
             name_ref = self._extract_name_reference(normalized, query)
             if name_ref:
                 resolved_person_ref = name_ref  # Set even if person not found
-                found = _find_person(name_ref)
+                found = _find_person(name_ref, allow_group=False)
                 if found:
                     resolved_subject_id = found["id"]
                     reasons.append(f"name reference '{name_ref}' resolved")
@@ -290,6 +329,9 @@ class MemoryQueryResolver:
             query_terms=tuple(query_terms),
             include_history=resolved_include_history,
             reasons=tuple(reasons),
+            needs_clarification=needs_clarification,
+            clarification_prompt=clarification_prompt,
+            subject_person_ids=tuple(subject_person_ids),
         )
 
     def _contains_keywords(self, text: str, keywords: set[str]) -> bool:

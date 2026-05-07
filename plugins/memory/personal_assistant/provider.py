@@ -145,7 +145,7 @@ class PersonalAssistantProvider(MemoryProvider):
         # Initialize query resolver and retriever for structured retrieval
         from .query_resolver import MemoryQueryResolver
         from .retriever import MemoryRetriever
-        self._query_resolver = MemoryQueryResolver(self._conn)
+        self._query_resolver = MemoryQueryResolver(self._conn, self._alias_resolver)
         self._retriever = MemoryRetriever(self._conn)
 
         # Initialize FTS search index
@@ -1084,16 +1084,51 @@ class PersonalAssistantProvider(MemoryProvider):
             include_history=include_history,
         )
 
+        # Handle ambiguous alias resolution
+        if resolution.needs_clarification:
+            return json.dumps({
+                "success": False,
+                "needs_clarification": True,
+                "clarification_prompt": resolution.clarification_prompt,
+                "candidates": [
+                    {"id": c.person_id, "display_name": c.display_name}
+                    for c in resolution.candidates
+                ] if resolution.candidates else [],
+            })
+
         # Search using MemoryRetriever
-        results = self._retriever.search_current(
-            owner_user_id=user["id"],
-            resolution=resolution,
-            limit=limit,
-        )
+        # For group resolution (multiple person_ids), iterate and merge
+        all_results: list = []
+        if resolution.subject_person_ids:
+            for pid in resolution.subject_person_ids:
+                # Create a copy resolution with single person_id for each iteration
+                from dataclasses import replace
+                person_resolution = replace(resolution, subject_person_id=pid)
+                person_results = self._retriever.search_current(
+                    owner_user_id=user["id"],
+                    resolution=person_resolution,
+                    limit=limit,
+                )
+                all_results.extend(person_results)
+            # Deduplicate by (stream_id, version_id)
+            seen: set = set()
+            deduplicated: list = []
+            for r in all_results:
+                key = (r.stream_id, r.version_id)
+                if key not in seen:
+                    seen.add(key)
+                    deduplicated.append(r)
+            all_results = deduplicated
+        else:
+            all_results = self._retriever.search_current(
+                owner_user_id=user["id"],
+                resolution=resolution,
+                limit=limit,
+            )
 
         # Format results as facts
         facts = []
-        for r in results:
+        for r in all_results:
             # Extract content text from value_json based on locale
             content_dict = r.value_json.get("content", {}) if isinstance(r.value_json, dict) else {}
             content_text = content_dict.get(locale) or content_dict.get("en", "")
@@ -1174,13 +1209,28 @@ class PersonalAssistantProvider(MemoryProvider):
         user = self._get_or_create_user(self._session_id)
 
         # Resolve person_name to subject_person_id if provided
+        # Uses alias_resolver for full alias support (per spec section 10.1)
         subject_person_id = None
+        subject_person_ids: list[int] = []
         if person_name:
-            from .repositories import PersonRepository
-            person_repo = PersonRepository(self._conn)
-            person = person_repo.find_by_reference(user["id"], person_name)
-            if person:
-                subject_person_id = person["id"]
+            alias_res = self._alias_resolver.resolve_reference(
+                user["id"], person_name, allow_group=True
+            )
+            if alias_res.status == "resolved":
+                subject_person_id = alias_res.person_id
+                scope = "person"
+            elif alias_res.status == "ambiguous":
+                return json.dumps({
+                    "success": False,
+                    "needs_clarification": True,
+                    "clarification_prompt": alias_res.clarification_prompt,
+                    "candidates": [
+                        {"id": c.person_id, "display_name": c.display_name}
+                        for c in alias_res.candidates
+                    ],
+                })
+            elif alias_res.status == "group":
+                subject_person_ids = list(alias_res.person_ids)
                 scope = "person"
 
         # Normalize category
@@ -1193,17 +1243,30 @@ class PersonalAssistantProvider(MemoryProvider):
                 category_code = category_str
 
         # List using MemoryRetriever
-        results = self._retriever.list_current(
-            owner_user_id=user["id"],
-            scope=scope,
-            category_code=category_code,
-            subject_person_id=subject_person_id,
-            limit=limit,
-        )
+        # For group resolution (multiple person_ids), iterate and merge
+        all_results: list = []
+        if subject_person_ids:
+            for pid in subject_person_ids:
+                person_results = self._retriever.list_current(
+                    owner_user_id=user["id"],
+                    scope="person",
+                    category_code=category_code,
+                    subject_person_id=pid,
+                    limit=limit,
+                )
+                all_results.extend(person_results)
+        else:
+            all_results = self._retriever.list_current(
+                owner_user_id=user["id"],
+                scope=scope,
+                category_code=category_code,
+                subject_person_id=subject_person_id,
+                limit=limit,
+            )
 
         # Format results as facts
         facts = []
-        for r in results:
+        for r in all_results:
             # Extract content text from value_json based on locale
             content_dict = r.value_json.get("content", {}) if isinstance(r.value_json, dict) else {}
             content_text = content_dict.get(locale) or content_dict.get("en", "")

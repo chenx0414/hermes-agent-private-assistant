@@ -1566,3 +1566,40 @@ class TestRegressionScenarios:
 
         # No injection - generic help query
         assert context == ""
+
+    def test_chinese_generic_help_query_does_not_inject(self, provider):
+        """Chinese generic help requests should not inject Owner memory.
+
+        Queries like '你能帮我吗？', '请帮我写个脚本' contain '我' which
+        QueryResolver may resolve to primary subject, but these are generic
+        help requests, not memory queries. Should NOT inject.
+        """
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_zh": "我喜欢摄影",
+            "category": "interest",
+            "person_name": "我",
+            "relation": "self",
+            "locale": "zh",
+        })
+
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_zh": "小王是我的朋友",
+            "category": "relationship",
+            "person_name": "小王",
+            "relation": "朋友",
+            "locale": "zh",
+        })
+
+        # These are all generic help requests - should NOT inject
+        generic_queries = [
+            "你能帮我吗？",
+            "可以帮我一下吗？",
+            "请帮我写个脚本",
+            "帮我看看这个问题",
+        ]
+
+        for query in generic_queries:
+            context = provider.prefetch(query, session_id="s1")
+            assert context == "", f"Query {query!r} should not inject, got: {context!r}"

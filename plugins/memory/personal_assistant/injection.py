@@ -312,23 +312,36 @@ class MemoryInjectionPolicy:
     # Generic request patterns - these are NOT memory queries despite having
     # some content words. They should NOT trigger memory injection.
     _GENERIC_REQUEST_PATTERNS = (
-        # Help requests
+        # English help requests
         re.compile(r"^can you\s+(help|assist|do)\b", re.I),
         re.compile(r"^could you\s+(help|assist|do)\b", re.I),
         re.compile(r"^will you\s+(help|assist|do)\b", re.I),
         re.compile(r"^would you\s+(help|assist|do)\b", re.I),
         re.compile(r"^please\s+(help|assist|do)\b", re.I),
-        # Status / condition queries (not about a specific person)
+        # English status / condition queries (not about a specific person)
         re.compile(r"^(how|what)\s+(is|are|doing)\s+(the|your|it)\b", re.I),
-        # Weather / time / date (generic factual queries)
+        # English weather / time / date (generic factual queries)
         re.compile(r"^(what|how)\s+(is|are)\s+(the|it)\s+(weather|time|date)\b", re.I),
         re.compile(r"^(what|how)\s+(weather|time|date)\s+(is|like)\b", re.I),
         re.compile(r"^(what|how)\s+(is it|are they)\s+(like|doing)\b", re.I),
         re.compile(r"^(is it|will it|does it)\s+(rain|snow|sunny|hot|cold|warm)\b", re.I),
         re.compile(r"^(what time|what's the time|what day|date today)\s*[\?。]?$", re.I),
-        # Generic "tell me" requests
+        # English generic "tell me" requests
         re.compile(r"^(tell me|can i|can you)\s+(a|some|me)\s+(joke|fact|thing)\b", re.I),
         re.compile(r"^(say|speak|talk)\s+(to me|me)\b", re.I),
+        # Chinese help/task request patterns
+        # Must start with: 请/帮 + [我/你] + (optional 一下 + verb)
+        # or: 你能/可以/能否/能不能 + (non-帮 chars) + 帮我
+        # These are requests for help with a task, NOT memory queries
+        re.compile(r"^请帮我", re.I),
+        re.compile(r"^请帮你", re.I),
+        re.compile(r"^帮我(?:一下|一下儿)?(?:做|写|看看|处理|查|找|修|改|调|检查|分析|解决|给我)?", re.I),
+        re.compile(r"^帮你(?:一下|一下儿)?(?:做|写|看看|处理|查|找|修|改|调|检查|分析|解决)?", re.I),
+        # 能否/能不能 followed by any chars (non-greedy) then 帮我
+        re.compile(r"^(?:能否|能不能)\s*帮我", re.I),
+        # 你/能/可以 followed by optional whitespace then 帮我
+        re.compile(r"^(?:你|能|可以)\s*帮我", re.I),
+        re.compile(r"^你.+帮我", re.I),
     )
 
     def should_attempt(self, query: str) -> bool:

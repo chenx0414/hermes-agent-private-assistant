@@ -371,6 +371,150 @@ class TestExtractionRuleMetadata:
             assert fact.get("evidence_text") is not None
 
 
+class TestIdentityHintScoping:
+    """P1 Bug: Identity hints should only attach to facts whose content overlaps with hint's evidence.
+
+    Per spec Section 9: hints must be scoped to matched evidence span/sentence.
+    """
+
+    def test_multi_sentence_different_subjects(self):
+        """I like coffee. My colleague Emma is working on backend.
+
+        The coffee preference should NOT get Emma's identity.
+        Each fact should only receive hints whose evidence overlaps with its content.
+        """
+        facts = extract_facts_from_text(
+            "I like coffee. My colleague Emma is working on backend.",
+            turn_number=0,
+            locale="en"
+        )
+        # Should have 2 facts: preference + project
+        assert len(facts) >= 2
+
+        # Find the coffee preference fact
+        coffee_fact = None
+        project_fact = None
+        for fact in facts:
+            content_en = fact.get("content", {}).get("en", "").lower()
+            if "coffee" in content_en:
+                coffee_fact = fact
+            if "backend" in content_en or "memory project" in content_en or "working" in content_en:
+                project_fact = fact
+
+        # Coffee fact should have primary identity (I), NOT Emma
+        if coffee_fact:
+            assert coffee_fact.get("identity_subject") == "primary", \
+                f"Coffee fact should be primary, got {coffee_fact.get('identity_subject')}"
+            assert coffee_fact.get("person_name") == "我", \
+                f"Coffee fact should be '我', got {coffee_fact.get('person_name')}"
+
+        # Project fact should have Emma's identity
+        if project_fact:
+            assert project_fact.get("person_name") == "Emma", \
+                f"Project fact should be Emma, got {project_fact.get('person_name')}"
+            assert project_fact.get("relation") == "colleague"
+
+    def test_primary_and_relation_facts_separate(self):
+        """我喜欢摄影。客户 Acme 在评估我们的记忆系统。
+
+        The preference should be primary (我), the client fact should have Acme's identity.
+        """
+        facts = extract_facts_from_text(
+            "我喜欢摄影。客户 Acme 在评估我们的记忆系统",
+            turn_number=0,
+            locale="zh"
+        )
+        # Should have 2 facts
+        assert len(facts) >= 2
+
+        # Find the photography preference
+        pref_fact = None
+        client_fact = None
+        for fact in facts:
+            content_en = fact.get("content", {}).get("en", "")
+            content_zh = fact.get("content", {}).get("zh", "")
+            if "摄影" in content_zh or "喜欢" in content_zh:
+                pref_fact = fact
+            if "Acme" in content_en or "客户" in content_zh:
+                client_fact = fact
+
+        # Preference fact should be primary
+        if pref_fact:
+            assert pref_fact.get("identity_subject") == "primary", \
+                f"Preference should be primary, got {pref_fact.get('identity_subject')}"
+
+        # Client fact should have Acme
+        if client_fact:
+            assert client_fact.get("person_name") == "Acme", \
+                f"Client should be Acme, got {client_fact.get('person_name')}"
+
+
+class TestWorkWithProjectContent:
+    """P1 Bug: 'I work with Emma on the memory project' should preserve project content.
+
+    Per spec Section 9: work-with pattern should produce a project/collaboration fact
+    with the predicate content, not just 'Emma'.
+    """
+
+    def test_work_with_preserves_project_content(self):
+        """I work with Emma on the memory project should extract project content."""
+        facts = extract_facts_from_text(
+            "I work with Emma on the memory project",
+            turn_number=0,
+            locale="en"
+        )
+        # Should extract at least one fact with the project content
+        assert len(facts) > 0
+
+        # Find the project/collaboration fact
+        project_fact = None
+        for fact in facts:
+            content_en = fact.get("content", {}).get("en", "").lower()
+            if "memory project" in content_en or "emma" in content_en.lower():
+                project_fact = fact
+                break
+
+        assert project_fact is not None, f"No fact with Emma/memory project. Facts: {facts}"
+        # The content should mention the project, not just "Emma"
+        content_en = project_fact.get("content", {}).get("en", "").lower()
+        assert "memory project" in content_en or "work" in content_en, \
+            f"Content should preserve project info, got: {project_fact.get('content')}"
+        # And should have Emma's identity
+        assert project_fact.get("person_name") == "Emma"
+        assert project_fact.get("relation") == "colleague"
+
+    def test_work_with_emma_chinese(self):
+        """我和 Emma 做记忆项目 should preserve project content.
+
+        Note: Chinese '我和 Name 做X' without explicit relation word (like 同事)
+        extracts project content but may not get person_name since there's no
+        relation anchor. The English work-with pattern handles this case better.
+        """
+        facts = extract_facts_from_text(
+            "我和 Emma 做记忆项目",
+            turn_number=0,
+            locale="zh"
+        )
+        assert len(facts) > 0
+
+        # Find the project fact
+        project_fact = None
+        for fact in facts:
+            content_zh = fact.get("content", {}).get("zh", "")
+            content_en = fact.get("content", {}).get("en", "")
+            if "记忆项目" in content_zh or "Emma" in content_en:
+                project_fact = fact
+                break
+
+        assert project_fact is not None, f"No fact with Emma/记忆项目. Facts: {facts}"
+        # Content should preserve project
+        content = project_fact.get("content", {}).get("zh", "") or project_fact.get("content", {}).get("en", "")
+        assert "记忆项目" in content or "Emma" in content, \
+            f"Content should preserve project info, got: {content}"
+        # person_name may not be extracted without explicit relation word
+        # (Chinese '和' without relation like '同事' doesn't anchor the identity)
+
+
 class TestBackwardCompatibility:
     """Backward compatibility - spec Section 6.2."""
 

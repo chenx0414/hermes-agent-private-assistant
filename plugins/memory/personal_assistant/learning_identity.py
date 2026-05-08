@@ -599,6 +599,18 @@ def infer_category_for_identity(text: str, locale: str = "en") -> str:
 # Main Extraction Function
 # =============================================================================
 
+def _create_hint_with_sentence(hint: IdentityHint, sentence: str) -> IdentityHint:
+    """Create a new hint with updated evidence_text (since IdentityHint is frozen)."""
+    return IdentityHint(
+        subject=hint.subject,
+        person_name=hint.person_name,
+        relation=hint.relation,
+        confidence=hint.confidence,
+        evidence_text=sentence,
+        rule_name=hint.rule_name,
+    )
+
+
 def extract_identity_hints(
     text: str,
     turn_number: int = 0,
@@ -614,6 +626,9 @@ def extract_identity_hints(
         4. primary explicit patterns
         5. existing category patterns (handled by learning.py)
 
+    For multi-sentence text, hints are extracted per-sentence to ensure proper scoping.
+    Each hint's evidence_text contains only the sentence it was extracted from.
+
     Returns:
         List of IdentityHint objects (may be empty)
     """
@@ -623,29 +638,86 @@ def extract_identity_hints(
     if not text_stripped:
         return hints
 
-    # 1. Unsafe pronoun guard (returns empty list for unsafe)
-    if is_unsafe_pronoun_only(text_stripped, locale):
-        return hints
+    # Split into sentences for proper scoping
+    # English: split on .!? followed by space
+    # Chinese: split on 。！？ followed by anything
+    if locale == "zh":
+        sentences = re.split(r'([。！？])', text_stripped)
+        # Recombine sentence + punctuation
+        sentence_list = []
+        for i in range(0, len(sentences) - 1, 2):
+            if sentences[i].strip():
+                sentence_list.append(sentences[i] + sentences[i + 1])
+        if sentences[-1].strip():
+            sentence_list.append(sentences[-1])
+    else:
+        # English: split on sentence-ending punctuation
+        sentence_list = re.split(r'(?<=[.!?])\s+', text_stripped)
 
-    # 2. Relationship edge patterns (highest priority for relation facts)
-    edge_hint = extract_relationship_edge_hint(text_stripped, locale)
-    if edge_hint:
-        hints.append(edge_hint)
-        return hints  # Don't continue if we found a relationship edge
+    # Process each sentence for hints
+    for sentence in sentence_list:
+        sentence = sentence.strip()
+        if not sentence:
+            continue
 
-    # 3. Relation + name fact patterns
-    relation_hint = extract_relation_name_hint(text_stripped, locale)
-    if relation_hint:
-        hints.append(relation_hint)
-        return hints
+        # 1. Unsafe pronoun guard (returns empty list for unsafe)
+        if is_unsafe_pronoun_only(sentence, locale):
+            continue
 
-    # 4. Primary explicit patterns
-    primary_hint = extract_primary_hint(text_stripped, locale)
-    if primary_hint:
-        hints.append(primary_hint)
-        return hints
+        # 2. Relationship edge patterns (highest priority for relation facts)
+        edge_hint = extract_relationship_edge_hint(sentence, locale)
+        if edge_hint:
+            hints.append(_create_hint_with_sentence(edge_hint, sentence))
+            continue
+
+        # 3. Relation + name fact patterns
+        relation_hint = extract_relation_name_hint(sentence, locale)
+        if relation_hint:
+            hints.append(_create_hint_with_sentence(relation_hint, sentence))
+            continue
+
+        # 4. Primary explicit patterns
+        primary_hint = extract_primary_hint(sentence, locale)
+        if primary_hint:
+            hints.append(_create_hint_with_sentence(primary_hint, sentence))
+            continue
 
     return hints
+
+
+def _is_bare_name_content(content: str) -> bool:
+    """Check if content is just a bare name without descriptive content.
+
+    Returns True if content looks like just a person's name (short, capitalized).
+    """
+    if not content:
+        return True
+    # Strip whitespace
+    content = content.strip()
+    # If it's short (2-20 chars) and looks like a name (starts with capital, rest lowercase)
+    # and no spaces or very short, it's likely a bare name
+    if 2 <= len(content) <= 20 and content[0].isupper():
+        # Check if it's primarily alphabetic with spaces (names)
+        if re.match(r'^[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?$', content):
+            return True
+    return False
+
+
+def _content_overlaps_evidence(fact_content: str, evidence_text: str) -> bool:
+    """Check if fact content overlaps with hint's evidence text.
+
+    Per spec Section 9: hints must be scoped to matched evidence span/sentence.
+    A fact should only receive a hint if its content appears within the hint's evidence.
+    """
+    if not fact_content or not evidence_text:
+        return False
+
+    # Normalize for comparison
+    fact_lower = fact_content.lower()
+    evidence_lower = evidence_text.lower()
+
+    # Check if fact content appears in evidence
+    return fact_lower in evidence_lower
 
 
 def attach_identity_hint(
@@ -663,7 +735,22 @@ def attach_identity_hint(
         identity_confidence (float)
         evidence_text
         extraction_rule
+
+    Per spec Section 9: hints must be scoped to matched evidence span/sentence.
+    A fact should only receive a hint if its content overlaps with the hint's evidence.
     """
+    # Scope check: only attach hint if fact content overlaps with hint's evidence
+    fact_content = fact.get("content", {}).get("en", "") or fact.get("content", {}).get("zh", "")
+    if not _content_overlaps_evidence(fact_content, hint.evidence_text):
+        # Fact content doesn't overlap with hint's evidence - don't attach this hint
+        return fact
+
+    # If fact has bare name content but hint has full evidence, upgrade the content
+    # This handles work-with patterns that extract just the name but hint has full text
+    if _is_bare_name_content(fact_content) and len(hint.evidence_text) > len(fact_content):
+        # Update content to use hint's full evidence text
+        fact["content"] = {"en": hint.evidence_text, "zh": hint.evidence_text}
+
     # Infer category from text if not already set
     if "category" not in fact or fact.get("category") == "personal_basic":
         content_text = fact.get("content", {}).get("en", "") or fact.get("content", {}).get("zh", "")

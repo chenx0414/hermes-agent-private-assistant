@@ -101,28 +101,28 @@ _CATEGORY_KEYWORDS = {
 }
 
 
-def extract_facts_from_text(
-    text: str,
+def _extract_facts_from_sentence(
+    sentence: str,
     turn_number: int = 0,
     locale: str = "en",
 ) -> list[dict]:
-    """Extract facts from conversation text.
+    """Extract facts from a single sentence.
 
     Returns list of dicts with keys: content, category, tags, trust_score, source_turn
     """
-    # EARLY UNSAFE PRONOUN GUARD - per spec Section 9.6
-    # Check BEFORE any fact extraction to prevent unsafe pronoun extraction
-    text_stripped = text.strip()
-    from .learning_identity import is_unsafe_pronoun_only
-    if is_unsafe_pronoun_only(text_stripped, locale):
-        return []
+    from .learning_identity import (
+        extract_identity_hints,
+        attach_identity_hint,
+        is_unsafe_pronoun_only,
+        infer_category_for_identity,
+    )
 
     facts = []
-    text_lower = text.lower()
+    sentence_lower = sentence.lower()
 
     # Check explicit patterns first
     for pattern, category in _PREFERENCE_PATTERNS:
-        for match in pattern.finditer(text):
+        for match in pattern.finditer(sentence):
             content = match.group(1).strip()
             if len(content) > 2:
                 facts.append({
@@ -134,7 +134,7 @@ def extract_facts_from_text(
                 })
 
     for pattern, category in _PROJECT_PATTERNS:
-        for match in pattern.finditer(text):
+        for match in pattern.finditer(sentence):
             content = match.group(1).strip()
             if len(content) > 2:
                 facts.append({
@@ -146,9 +146,9 @@ def extract_facts_from_text(
                 })
 
     for pattern, category in _HEALTH_PATTERNS:
-        for match in pattern.finditer(text):
+        for match in pattern.finditer(sentence):
             facts.append({
-                "content": _make_bilingual_content(text[match.start():match.end()], locale),
+                "content": _make_bilingual_content(sentence[match.start():match.end()], locale),
                 "category": fact_type_to_category_code(FactType.HEALTH),
                 "tags": ["extracted", "health"],
                 "trust_score": 0.7,
@@ -156,7 +156,7 @@ def extract_facts_from_text(
             })
 
     for pattern, category in _SKILL_PATTERNS:
-        for match in pattern.finditer(text):
+        for match in pattern.finditer(sentence):
             content = match.group(1).strip() if match.groups() else match.group(0).strip()
             if len(content) > 2:
                 facts.append({
@@ -168,7 +168,7 @@ def extract_facts_from_text(
                 })
 
     for pattern, category in _CONTACT_PATTERNS:
-        for match in pattern.finditer(text):
+        for match in pattern.finditer(sentence):
             content = match.group(1).strip() if match.groups() else match.group(0).strip()
             if len(content) > 2:
                 facts.append({
@@ -180,7 +180,7 @@ def extract_facts_from_text(
                 })
 
     for pattern, category in _GOAL_PATTERNS:
-        for match in pattern.finditer(text):
+        for match in pattern.finditer(sentence):
             content = match.group(1).strip() if match.groups() else match.group(0).strip()
             if len(content) > 2:
                 facts.append({
@@ -192,7 +192,7 @@ def extract_facts_from_text(
                 })
 
     for pattern, category in _RELATIONSHIP_PATTERNS:
-        for match in pattern.finditer(text):
+        for match in pattern.finditer(sentence):
             content = match.group(1).strip() if match.groups() else match.group(0).strip()
             if len(content) > 2:
                 facts.append({
@@ -203,22 +203,20 @@ def extract_facts_from_text(
                     "source_turn": turn_number,
                 })
 
-    # Extract identity hints (before creating a fact from hint)
-    hints = extract_identity_hints(text, turn_number, locale)
+    # Extract identity hints for this sentence
+    hints = extract_identity_hints(sentence, turn_number, locale)
 
-    # If unsafe pronoun only, return empty (per spec Section 9.6)
+    # If unsafe pronoun only and no facts, return empty
     if not hints and not facts:
-        # Check if this is an unsafe pronoun case before doing keyword inference
-        from .learning_identity import is_unsafe_pronoun_only
-        if is_unsafe_pronoun_only(text.strip(), locale):
+        if is_unsafe_pronoun_only(sentence.strip(), locale):
             return []
 
     # Infer category from keywords if no explicit pattern matched
     if not facts:
-        inferred = infer_category_from_keywords(text_lower)
+        inferred = infer_category_from_keywords(sentence_lower)
         if inferred:
             facts.append({
-                "content": _make_bilingual_content(text.strip(), locale),
+                "content": _make_bilingual_content(sentence.strip(), locale),
                 "category": fact_type_to_category_code(inferred),
                 "tags": ["inferred"],
                 "trust_score": 0.5,
@@ -228,8 +226,6 @@ def extract_facts_from_text(
     # If we have hints but no facts, create a fact from the hint
     if not facts and hints:
         hint = hints[0]
-        # Infer category from the hint's evidence text
-        from .learning_identity import infer_category_for_identity
         category = infer_category_for_identity(hint.evidence_text, locale)
         facts.append({
             "content": _make_bilingual_content(hint.evidence_text, locale),
@@ -242,12 +238,54 @@ def extract_facts_from_text(
     # Attach identity hints to facts (identity-aware extraction)
     # Per spec Section 9: extract identity hints and attach to facts
     if facts and hints:
-        # Attach the first applicable hint to each fact
         for hint in hints:
             for fact in facts:
                 fact = attach_identity_hint(fact, hint, turn_number)
 
     return facts
+
+
+def extract_facts_from_text(
+    text: str,
+    turn_number: int = 0,
+    locale: str = "en",
+) -> list[dict]:
+    """Extract facts from conversation text.
+
+    Returns list of dicts with keys: content, category, tags, trust_score, source_turn
+
+    Per spec Section 9: Process per-sentence to ensure proper identity scoping.
+    """
+    text_stripped = text.strip()
+    if not text_stripped:
+        return []
+
+    # Early unsafe pronoun guard
+    from .learning_identity import is_unsafe_pronoun_only
+    if is_unsafe_pronoun_only(text_stripped, locale):
+        return []
+
+    # Split into sentences for proper scoping
+    if locale == "zh":
+        sentences = re.split(r'([。！？])', text_stripped)
+        sentence_list = []
+        for i in range(0, len(sentences) - 1, 2):
+            if sentences[i].strip():
+                sentence_list.append(sentences[i] + sentences[i + 1])
+        if sentences[-1].strip():
+            sentence_list.append(sentences[-1])
+    else:
+        sentence_list = re.split(r'(?<=[.!?])\s+', text_stripped)
+
+    # Process each sentence and combine
+    all_facts = []
+    for sentence in sentence_list:
+        sentence = sentence.strip()
+        if sentence:
+            sentence_facts = _extract_facts_from_sentence(sentence, turn_number, locale)
+            all_facts.extend(sentence_facts)
+
+    return all_facts
 
 
 def _make_bilingual_content(text: str, locale: str) -> dict[str, str]:

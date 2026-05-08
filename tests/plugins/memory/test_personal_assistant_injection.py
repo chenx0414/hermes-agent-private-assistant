@@ -1611,7 +1611,7 @@ class TestRegressionScenarios:
         contain a help pattern BUT also have a resolvable person reference.
         These should NOT be blocked - they are memory queries about a specific person.
         """
-        # Add girlfriend and Emma memories
+        # Add memories for girlfriend, Emma, and 小王
         provider.handle_tool_call("memory", {
             "action": "add",
             "content_zh": "女朋友喜欢日料",
@@ -1630,15 +1630,30 @@ class TestRegressionScenarios:
             "locale": "en",
         })
 
-        # These contain help patterns BUT also person references - should still inject
-        person_help_queries = [
-            "帮我查一下女朋友喜欢什么",
-            "请帮我看看 Emma 在做什么",
-            "帮我查查小王的兴趣爱好",
-        ]
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_zh": "小王喜欢摄影",
+            "category": "interest",
+            "person_name": "小王",
+            "relation": "朋友",
+            "locale": "zh",
+        })
 
-        for query in person_help_queries:
-            context = provider.prefetch(query, session_id="s1")
-            # These queries have person references, so they should resolve and inject
-            # (exact content depends on whether the person is in memory)
-            assert context != "", f"Query {query!r} should inject when it has person reference, got empty"
+        # Test Emma help query - should inject Emma project, NOT Owner relationship
+        context = provider.prefetch("请帮我看看 Emma 在做什么", session_id="s1")
+        assert "Emma" in context, f"Should inject Emma, got: {context!r}"
+        assert "backend" in context.lower() or "项目" in context, f"Should show Emma project, got: {context!r}"
+        # Should NOT bulk-inject Owner relationships
+        assert context.count("Owner") == 0, f"Should NOT inject Owner, got: {context!r}"
+
+        # Test girlfriend help query - should inject girlfriend interest
+        context = provider.prefetch("帮我查一下女朋友喜欢什么", session_id="s1")
+        assert "女朋友" in context, f"Should inject girlfriend, got: {context!r}"
+        assert "日料" in context, f"Should show girlfriend interest (日料), got: {context!r}"
+        assert context.count("Owner") == 0, f"Should NOT bulk-inject Owner, got: {context!r}"
+
+        # Test 小王 help query - should inject 小王's interest
+        context = provider.prefetch("帮我查查小王的兴趣爱好", session_id="s1")
+        assert "小王" in context, f"Should inject 小王, got: {context!r}"
+        assert "摄影" in context, f"Should show 小王's interest (摄影), got: {context!r}"
+        assert context.count("Owner") == 0, f"Should NOT bulk-inject Owner, got: {context!r}"

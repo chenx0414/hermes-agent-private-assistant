@@ -545,6 +545,34 @@ class MemoryInjectionPolicy:
                 return True
         return False
 
+    def _strip_help_prefix(self, query: str) -> str:
+        """Strip help prefix from query if help pattern matched with memory intent.
+
+        When a help-pattern query also has memory intent, we strip the help prefix
+        so the resolver gets the actual memory query part. E.g.
+        '请帮我看看 Emma 在做什么' -> 'Emma 在做什么'
+        '帮我查一下女朋友喜欢什么' -> '女朋友喜欢什么'
+        """
+        q = query.strip()
+        # Try each Chinese help pattern and strip if matched
+        for pat in self._CHINESE_HELP_PATTERNS:
+            m = re.match(pat, q)
+            if m:
+                suffix = q[m.end():].strip()
+                if suffix:
+                    return suffix
+        return q
+
+    # Chinese help patterns for prefix stripping (separate from blocking patterns)
+    _CHINESE_HELP_PATTERNS = (
+        r"^请帮我",
+        r"^请帮你",
+        r"^帮我(?:一下|一下儿)?",
+        r"^帮你(?:一下|一下儿)?",
+        r"^(?:你|能|可以|能否|能不能)\s*帮我",
+        r"^你.+帮我",
+    )
+
     def _get_effective_min_score(self, resolution: MemoryQueryResolution) -> float:
         """Get effective minimum score based on relaxations.
 
@@ -756,6 +784,10 @@ class MemoryInjectionManager:
         if not self._policy.should_attempt(query):
             return MemoryInjectionDecision(False, reason="skip_query")
 
+        # Strip help prefix if help pattern matched with memory intent
+        # This ensures resolver gets the actual memory query part
+        resolved_query = self._policy._strip_help_prefix(query)
+
         # Get owner
         owner = self._user_repo.get_or_create(DEFAULT_OWNER_USERNAME)
         owner_user_id = owner["id"]
@@ -763,7 +795,7 @@ class MemoryInjectionManager:
         # Resolve query
         resolution = self._query_resolver.resolve(
             owner_user_id=owner_user_id,
-            query=query,
+            query=resolved_query,
         )
 
         # Check clarification

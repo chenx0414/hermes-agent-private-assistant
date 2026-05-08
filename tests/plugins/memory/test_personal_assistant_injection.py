@@ -1513,3 +1513,56 @@ class TestRegressionScenarios:
         assert "日料" in context
         # Photography should not appear
         assert "摄影" not in context
+
+    def test_generic_weather_query_does_not_inject_unrelated_memory(self, provider):
+        """Generic weather query should not inject Emma's unrelated project memory.
+
+        'What is the weather?' contains only stopwords that match Emma's
+        'Emma is working on backend' via FTS. The substantive words 'weather'
+        do not appear in Emma's memory at all - it's purely a stopword FTS hit.
+        Should NOT inject.
+        """
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "Emma is working on backend",
+            "category": "project",
+            "person_name": "Emma",
+            "relation": "colleague",
+            "locale": "en",
+        })
+
+        context = provider.prefetch("What is the weather?", session_id="s1")
+
+        # No injection - 'weather' is not in Emma's memory
+        assert context == ""
+
+    def test_generic_help_query_does_not_inject_owner_memory(self, provider):
+        """Generic help query should not inject Owner memory even if 'me' resolves.
+
+        'Can you help me?' has 'me' that QueryResolver resolves to primary
+        subject (Owner), but this is a generic help request, not a memory query.
+        Should NOT inject any memory.
+        """
+        # Add Owner relationship and interest
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "I am a software engineer",
+            "category": "interest",
+            "person_name": "me",
+            "relation": "self",
+            "locale": "en",
+        })
+
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "Emma is my colleague",
+            "category": "relationship",
+            "person_name": "Emma",
+            "relation": "colleague",
+            "locale": "en",
+        })
+
+        context = provider.prefetch("Can you help me?", session_id="s1")
+
+        # No injection - generic help query
+        assert context == ""

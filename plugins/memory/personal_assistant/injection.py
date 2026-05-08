@@ -309,6 +309,28 @@ class MemoryInjectionPolicy:
     def __init__(self, config: MemoryInjectionConfig | None = None) -> None:
         self._config = config or MemoryInjectionConfig()
 
+    # Generic request patterns - these are NOT memory queries despite having
+    # some content words. They should NOT trigger memory injection.
+    _GENERIC_REQUEST_PATTERNS = (
+        # Help requests
+        re.compile(r"^can you\s+(help|assist|do)\b", re.I),
+        re.compile(r"^could you\s+(help|assist|do)\b", re.I),
+        re.compile(r"^will you\s+(help|assist|do)\b", re.I),
+        re.compile(r"^would you\s+(help|assist|do)\b", re.I),
+        re.compile(r"^please\s+(help|assist|do)\b", re.I),
+        # Status / condition queries (not about a specific person)
+        re.compile(r"^(how|what)\s+(is|are|doing)\s+(the|your|it)\b", re.I),
+        # Weather / time / date (generic factual queries)
+        re.compile(r"^(what|how)\s+(is|are)\s+(the|it)\s+(weather|time|date)\b", re.I),
+        re.compile(r"^(what|how)\s+(weather|time|date)\s+(is|like)\b", re.I),
+        re.compile(r"^(what|how)\s+(is it|are they)\s+(like|doing)\b", re.I),
+        re.compile(r"^(is it|will it|does it)\s+(rain|snow|sunny|hot|cold|warm)\b", re.I),
+        re.compile(r"^(what time|what's the time|what day|date today)\s*[\?。]?$", re.I),
+        # Generic "tell me" requests
+        re.compile(r"^(tell me|can i|can you)\s+(a|some|me)\s+(joke|fact|thing)\b", re.I),
+        re.compile(r"^(say|speak|talk)\s+(to me|me)\b", re.I),
+    )
+
     def should_attempt(self, query: str) -> bool:
         """Check if query warrants memory injection attempt.
 
@@ -328,6 +350,10 @@ class MemoryInjectionPolicy:
         if not stripped:
             return False
 
+        # Generic request patterns (help, weather, time, etc.)
+        if self._matches_generic_request_pattern(stripped):
+            return False
+
         # Simple greeting check (length + known greeting word)
         if len(stripped) <= 3 and stripped in self._GREETINGS:
             return False
@@ -344,6 +370,13 @@ class MemoryInjectionPolicy:
             return False
 
         return True
+
+    def _matches_generic_request_pattern(self, query: str) -> bool:
+        """Check if query matches generic request patterns (help, weather, time, etc.)."""
+        for pattern in self._GENERIC_REQUEST_PATTERNS:
+            if pattern.search(query):
+                return True
+        return False
 
     def filter_results(
         self,
@@ -373,6 +406,11 @@ class MemoryInjectionPolicy:
 
             # Generic query + FTS-only match = reject (spec section 8.4)
             if self._is_generic_query(query) and self._only_has_fts_match(r):
+                continue
+
+            # For generic queries, even if summary/content matched, reject if
+            # substantive query words are absent from memory (stopword FTS hit only)
+            if self._is_generic_query(query) and not self._substantive_words_found_in_memory(query, r):
                 continue
 
             # Weak match filtering (spec section 8.3)
@@ -452,6 +490,38 @@ class MemoryInjectionPolicy:
         })
         match_set = set(r.match_reasons)
         return "fts" in match_set and not (match_set & substantive_reasons)
+
+    def _substantive_words_found_in_memory(self, query: str, r: MemorySearchResult) -> bool:
+        """Check if substantive words from a generic query appear in memory content.
+
+        For generic queries, even if summary/content matched via FTS, the match may
+        be purely from stopwords (e.g. "is", "the" matching "Emma is working on backend"
+        when querying "what is the weather"). This checks that at least one substantive
+        word from the query actually appears in the memory's text content.
+        """
+        words = re.findall(r"\w+", query.lower())
+        substantive_words = [w for w in words if w not in self._GENERIC_WORDS]
+
+        if not substantive_words:
+            # No substantive words - vacuously true (will be caught by other checks)
+            return True
+
+        # Build searchable text from memory
+        memory_text = " ".join(filter(None, [
+            r.title or "",
+            r.summary or "",
+            # Content may be dict like {"en": "text"} or plain string
+            r.content.get("en", "") if isinstance(r.content, dict) else (r.content or ""),
+            r.content.get("zh", "") if isinstance(r.content, dict) else "",
+            " ".join(r.tags) if r.tags else "",
+        ])).lower()
+
+        # Check if any substantive word appears in memory text
+        for word in substantive_words:
+            if word in memory_text:
+                return True
+
+        return False
 
     def _get_effective_min_score(self, resolution: MemoryQueryResolution) -> float:
         """Get effective minimum score based on relaxations.

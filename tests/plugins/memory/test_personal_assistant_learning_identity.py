@@ -650,6 +650,30 @@ class TestPlainConjunctionObject:
         assert "swimming" in all_content or "running" in all_content, \
             f"Swimming or running should be captured. Facts: {[fact.get('content') for fact in facts]}"
 
+    def test_the_lowercase_word_not_new_subject(self):
+        """I like coffee and the tea is from Japan should not split.
+
+        P2 regression: "the tea" has lowercase after "the" - not a new subject.
+        The regex split used re.I flag so [A-Z] matched lowercase too.
+        This caused incorrect splitting of plain conjunction objects.
+        """
+        facts = extract_facts_from_text(
+            "I like coffee and the tea is from Japan",
+            turn_number=0,
+            locale="en"
+        )
+        # Should extract coffee preference, not split into two fragments
+        assert len(facts) >= 1
+        all_content = ' '.join([
+            fact.get("content", {}).get("en", "").lower()
+            for fact in facts
+        ])
+        # Both coffee and tea should be present - no incorrect split
+        assert "coffee" in all_content, \
+            f"Coffee should be present. Facts: {[fact.get('content') for fact in facts]}"
+        assert "tea" in all_content, \
+            f"Tea should be present (not split away). Facts: {[fact.get('content') for fact in facts]}"
+
 
 class TestProjectKeywordSpecificity:
     """P2 Bug: project override keywords should be specific to project/collaboration.

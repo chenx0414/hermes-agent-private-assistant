@@ -295,11 +295,12 @@ def extract_facts_from_text(
             if not sentence:
                 continue
             # Only split on conjunction if followed by a new identity anchor
-            # Identity anchors: "my colleague/friend/...", "I ", "he ", "she ", "they ", "the "
-            # Non-anchor cases like "coffee and tea" should not split
-            # Pattern: split before "and/but" only when followed by identity anchor
+            # Identity anchors: "my colleague/friend/...", "I ", "he ", "she ", "they "
+            # Note: "the + Name" is intentionally excluded - with re.I flag, [A-Z]
+            # matches lowercase too, so "the tea" would incorrectly split.
+            # Non-anchor cases like "coffee and tea" should not split.
             sub_clauses = re.split(
-                r'\s+(and|but)\s+(?=(?:my\s+(?:colleague|friend|client|mentor|teammate|boss|girlfriend|boyfriend|wife|husband|partner)|I\s+|he\s+|she\s+|they\s+|the\s+[A-Z]))',
+                r'\s+(and|but)\s+(?=(?:my\s+(?:colleague|friend|client|mentor|teammate|boss|girlfriend|boyfriend|wife|husband|partner)|I\s+|he\s+|she\s+|they\s+))',
                 sentence,
                 flags=re.I
             )

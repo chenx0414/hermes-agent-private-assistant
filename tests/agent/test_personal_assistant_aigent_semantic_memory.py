@@ -178,6 +178,44 @@ class TestAIAgentMemoryInjection:
             f"Expected memory.provider=personal_assistant in config, got: {config.get('memory')}"
         )
 
+    def test_aigent_auto_loads_memory_provider_from_config(self, temp_hermes_home, fake_env):
+        """AIAgent(skip_memory=False) auto-loads personal_assistant from HERMES_HOME/config.yaml.
+
+        Verifies the real initialization path: AIAgent reads memory.provider from config
+        and loads the corresponding provider via load_memory_provider.
+        """
+        import sys
+        sys.modules['fire'] = MagicMock()
+        mock_openai_module = MagicMock()
+        mock_openai_module.OpenAI.return_value = MagicMock()
+        sys.modules['openai'] = mock_openai_module
+
+        from run_agent import AIAgent
+
+        # AIAgent with skip_memory=False so it auto-loads from config
+        with patch("run_agent.OpenAI"):
+            agent = AIAgent(
+                session_id="test_auto_load",
+                platform="test",
+                user_id="test_user",
+                user_name="TestUser",
+                model="anthropic/claude-sonnet-4.6",
+                quiet_mode=True,
+                skip_context_files=True,
+                skip_memory=False,
+            )
+
+        # Verify memory manager was initialized
+        assert agent._memory_manager is not None, (
+            "AIAgent should have _memory_manager when skip_memory=False and config has provider"
+        )
+
+        # Verify provider was added (providers property returns list of providers)
+        providers = agent._memory_manager.providers
+        assert len(providers) > 0, (
+            f"Memory manager should have at least one provider. Got: {providers}"
+        )
+
     def test_run_conversation_injects_memory_context_into_api_messages(
         self, temp_hermes_home, personal_assistant_provider, fake_env
     ):

@@ -39,6 +39,8 @@ class TestSemanticInjectionFix:
 
     def test_prefetch_with_semantic_only_result(self, provider):
         """Semantic-only match should enter prefetch when similarity is high enough."""
+        import json
+
         # Add a memory with food content
         provider.handle_tool_call(
             "personal_assistant",
@@ -49,21 +51,16 @@ class TestSemanticInjectionFix:
         # prefetch should return result if semantic match is strong
         result = provider.prefetch("跟吃饭有关的偏好", session_id="test")
 
-        # The issue: semantic-only match was being rejected
-        # After fix: semantic with high similarity should pass
-        # Note: This test may still fail if similarity is below threshold
-        # The fix adds semantic as a valid text match reason
+        # After fix: semantic-only results pass injection threshold and appear in prefetch
+        assert result, "prefetch should return non-empty result for semantic match"
+        assert "女朋友喜欢日料" in result, "prefetch should contain the matched memory text"
 
-        # More direct test: verify semantic results can be included
-        # We can't directly test prefetch filtering without mocking,
-        # but we verified search works
+        # Also verify search finds it
         search_result = provider.handle_tool_call(
             "personal_assistant",
             {"action": "search", "query": "跟吃饭有关的偏好", "locale": "zh"}
         )
-        import json
         data = json.loads(search_result)
-        # Search should find the memory via semantic match
         assert data.get("count", 0) >= 1
 
 
@@ -156,31 +153,31 @@ class TestSemanticScoreExposed:
 
     def test_search_result_has_semantic_score(self, provider):
         """Search results should include semantic_score when available."""
+        import json
+
         # Add memory
         provider.handle_tool_call(
             "personal_assistant",
             {"action": "add", "content_en": "Emma likes sushi", "category": "interest"}
         )
 
-        # Search
+        # Search with query that semantically matches the memory
         result = provider.handle_tool_call(
             "personal_assistant",
             {"action": "search", "query": "food preference", "locale": "en"}
         )
-        import json
         data = json.loads(result)
 
-        # Check if semantic_score is in the result
-        # Note: after the fix, results from semantic matches should have semantic_score
         facts = data.get("facts", [])
-        if len(facts) > 0:
-            # If semantic matching happened, semantic_score should be present
-            # This is a soft check since the field might not exist for all results
-            for fact in facts:
-                # After fix: semantic_score should be present
-                # Currently it might be missing
-                if "semantic_score" in fact:
-                    assert isinstance(fact["semantic_score"], (int, float))
+        assert len(facts) >= 1, "Search should find the sushi memory"
+
+        # For each fact with semantic match reason, semantic_score must be present
+        for fact in facts:
+            if "semantic" in fact.get("match_reasons", []):
+                assert "semantic_score" in fact, \
+                    f"Fact with semantic match_reasons must have semantic_score: {fact}"
+                assert isinstance(fact["semantic_score"], (int, float)), \
+                    f"semantic_score must be numeric: {fact['semantic_score']}"
 
 
 class TestRebuildOnStartupConfig:

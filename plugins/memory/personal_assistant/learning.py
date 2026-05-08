@@ -6,6 +6,10 @@ import re
 from typing import Optional
 
 from .category_mapper import fact_type_to_category_code
+from .learning_identity import (
+    extract_identity_hints,
+    attach_identity_hint,
+)
 from .profile import Fact, FactType
 
 
@@ -106,6 +110,13 @@ def extract_facts_from_text(
 
     Returns list of dicts with keys: content, category, tags, trust_score, source_turn
     """
+    # EARLY UNSAFE PRONOUN GUARD - per spec Section 9.6
+    # Check BEFORE any fact extraction to prevent unsafe pronoun extraction
+    text_stripped = text.strip()
+    from .learning_identity import is_unsafe_pronoun_only
+    if is_unsafe_pronoun_only(text_stripped, locale):
+        return []
+
     facts = []
     text_lower = text.lower()
 
@@ -192,6 +203,16 @@ def extract_facts_from_text(
                     "source_turn": turn_number,
                 })
 
+    # Extract identity hints (before creating a fact from hint)
+    hints = extract_identity_hints(text, turn_number, locale)
+
+    # If unsafe pronoun only, return empty (per spec Section 9.6)
+    if not hints and not facts:
+        # Check if this is an unsafe pronoun case before doing keyword inference
+        from .learning_identity import is_unsafe_pronoun_only
+        if is_unsafe_pronoun_only(text.strip(), locale):
+            return []
+
     # Infer category from keywords if no explicit pattern matched
     if not facts:
         inferred = infer_category_from_keywords(text_lower)
@@ -203,6 +224,28 @@ def extract_facts_from_text(
                 "trust_score": 0.5,
                 "source_turn": turn_number,
             })
+
+    # If we have hints but no facts, create a fact from the hint
+    if not facts and hints:
+        hint = hints[0]
+        # Infer category from the hint's evidence text
+        from .learning_identity import infer_category_for_identity
+        category = infer_category_for_identity(hint.evidence_text, locale)
+        facts.append({
+            "content": _make_bilingual_content(hint.evidence_text, locale),
+            "category": category,
+            "tags": ["extracted", "identity:auto"],
+            "trust_score": 0.75,
+            "source_turn": turn_number,
+        })
+
+    # Attach identity hints to facts (identity-aware extraction)
+    # Per spec Section 9: extract identity hints and attach to facts
+    if facts and hints:
+        # Attach the first applicable hint to each fact
+        for hint in hints:
+            for fact in facts:
+                fact = attach_identity_hint(fact, hint, turn_number)
 
     return facts
 

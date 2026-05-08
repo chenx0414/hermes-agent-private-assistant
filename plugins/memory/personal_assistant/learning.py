@@ -294,10 +294,19 @@ def extract_facts_from_text(
             sentence = sentence.strip()
             if not sentence:
                 continue
-            # Split by conjunction: "and", "but" (case insensitive)
-            # Use regex to split but keep the delimiter as part of the next clause
-            sub_clauses = re.split(r'\s+(?:and|but)\s+', sentence, flags=re.I)
-            clause_list.extend([s.strip() for s in sub_clauses if s.strip()])
+            # Only split on conjunction if followed by a new identity anchor
+            # Identity anchors: "my colleague/friend/...", "I ", "he ", "she ", "they ", "the "
+            # Non-anchor cases like "coffee and tea" should not split
+            # Pattern: split before "and/but" only when followed by identity anchor
+            sub_clauses = re.split(
+                r'\s+(and|but)\s+(?=(?:my\s+(?:colleague|friend|client|mentor|teammate|boss|girlfriend|boyfriend|wife|husband|partner)|I\s+|he\s+|she\s+|they\s+|the\s+[A-Z]))',
+                sentence,
+                flags=re.I
+            )
+            # Only keep non-delimiter parts (groups 0, 2, 4, ...)
+            for i, part in enumerate(sub_clauses):
+                if i % 2 == 0 and part.strip():
+                    clause_list.append(part.strip())
         sentence_list = clause_list
 
     # Process each sentence and combine

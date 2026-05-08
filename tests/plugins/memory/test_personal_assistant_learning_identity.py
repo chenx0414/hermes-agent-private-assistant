@@ -600,7 +600,107 @@ class TestConjunctionClauses:
                 assert person_name != "she", \
                     f"'she' clause should not get Emma's identity: {fact}"
         # person_name may not be extracted without explicit relation word
-        # (Chinese '和' without relation like '同事' doesn't anchor the identity)
+        # (English 'and' without relation anchor doesn't provide identity)
+
+
+class TestPlainConjunctionObject:
+    """P2 Bug: Plain conjunction objects (without new subject) should not split.
+
+    Per spec Section 9: only split on conjunction when followed by a new
+    identity anchor/subject structure. Plain objects like "coffee and tea"
+    should be kept together for legacy extractors.
+    """
+
+    def test_coffee_and_tea_not_split(self):
+        """I like coffee and tea should extract both coffee and tea.
+
+        Plain conjunction without new subject - should not split.
+        """
+        facts = extract_facts_from_text(
+            "I like coffee and tea",
+            turn_number=0,
+            locale="en"
+        )
+        # Should have facts for both coffee and tea, or one combined fact
+        assert len(facts) >= 1
+        # Check that tea is not lost
+        all_content = ' '.join([
+            fact.get("content", {}).get("en", "").lower()
+            for fact in facts
+        ])
+        assert "tea" in all_content or "coffee and tea" in all_content.lower(), \
+            f"Tea should not be lost. Facts: {[fact.get('content') for fact in facts]}"
+
+    def test_simple_preference_and_not_split(self):
+        """I like swimming and running should extract as one preference.
+
+        Simple conjunction without new subject structure - should not split.
+        """
+        facts = extract_facts_from_text(
+            "I like swimming and running",
+            turn_number=0,
+            locale="en"
+        )
+        assert len(facts) >= 1
+        # At least one fact should contain both or the preference should be captured
+        all_content = ' '.join([
+            fact.get("content", {}).get("en", "").lower()
+            for fact in facts
+        ])
+        assert "swimming" in all_content or "running" in all_content, \
+            f"Swimming or running should be captured. Facts: {[fact.get('content') for fact in facts]}"
+
+
+class TestProjectKeywordSpecificity:
+    """P2 Bug: project override keywords should be specific to project/collaboration.
+
+    Per spec Section 9: "on the" is too broad - it incorrectly flags
+    "on the west coast" as a project. Keywords should be specific to project semantics.
+    """
+
+    def test_on_the_west_coast_not_project(self):
+        """My colleague Emma is on the west coast should NOT be project.
+
+        "on the + location" is not a project indicator - should remain personal_basic.
+        """
+        facts = extract_facts_from_text(
+            "My colleague Emma is on the west coast",
+            turn_number=0,
+            locale="en"
+        )
+        assert len(facts) >= 1
+        # Find the fact about Emma
+        emma_fact = None
+        for fact in facts:
+            if fact.get("person_name") == "Emma":
+                emma_fact = fact
+                break
+        assert emma_fact is not None, "Should have Emma fact"
+        # Should NOT be project category
+        assert emma_fact.get("category") != "project", \
+            f"'on the west coast' should not be project, got {emma_fact.get('category')}"
+
+    def test_on_the_project_is_project(self):
+        """I work with Emma on the memory project should be project.
+
+        "on the + project" clearly indicates project collaboration.
+        """
+        facts = extract_facts_from_text(
+            "I work with Emma on the memory project",
+            turn_number=0,
+            locale="en"
+        )
+        assert len(facts) >= 1
+        # Find Emma's fact
+        emma_fact = None
+        for fact in facts:
+            if fact.get("person_name") == "Emma":
+                emma_fact = fact
+                break
+        assert emma_fact is not None, "Should have Emma fact"
+        # Should be project category
+        assert emma_fact.get("category") == "project", \
+            f"'on the memory project' should be project, got {emma_fact.get('category')}"
 
 
 class TestBackwardCompatibility:

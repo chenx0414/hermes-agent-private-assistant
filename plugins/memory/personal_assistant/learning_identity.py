@@ -760,9 +760,19 @@ def attach_identity_hint(
 
     # Override category to "project" for work-with patterns that contain project keywords
     # Per spec: "I work with Emma on the memory project" should be a project fact, not relationship
+    # Only match clear project collaboration indicators - not generic "on the"
     if hint.rule_name == "en_work_with_pattern" or hint.rule_name == "en_my_relation_name":
         content_text = fact.get("content", {}).get("en", "") or fact.get("content", {}).get("zh", "")
-        if any(kw in content_text.lower() for kw in ["project", "working", "work with", "on the", "memory"]):
+        content_lower = content_text.lower()
+        # Only override to project if content has clear project indicators
+        # Include "on the" when followed by development contexts (not locations)
+        project_indicators = [
+            "project", "working on", "working with", "developing",
+            "building", "implementing", "evaluating",
+            "on the memory", "on the backend", "on the frontend", "on the system",
+            "on the api", "on the database", "on the app", "on the application"
+        ]
+        if any(indicator in content_lower for indicator in project_indicators):
             fact["category"] = "project"
 
     # Attach identity fields

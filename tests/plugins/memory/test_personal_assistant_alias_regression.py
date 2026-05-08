@@ -235,6 +235,67 @@ class TestAliasBackwardCompatibility:
 
         prov.shutdown()
 
+    def test_group_and_specific_name_queries(self, provider):
+        """Group+specific and group-only relation queries both work correctly.
+
+        Per spec Phase 6: regression for group+specific combination that crashed
+        when subject_person_ids (tuple from group branch) had .clear() called.
+
+        - 'Emma works on ML' (specific) should return only Emma's memory
+        - 'Bob works on backend' (specific) should return only Bob's memory
+        - Both colleagues should be found when querying without a specific name
+        """
+        # Add two colleagues
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "Emma works on ML",
+            "person_name": "Emma",
+            "category": "career",
+            "relation": "colleague",
+            "locale": "en",
+        })
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "Bob works on backend",
+            "person_name": "Bob",
+            "category": "career",
+            "relation": "colleague",
+            "locale": "en",
+        })
+
+        # Query Emma specifically — should NOT include Bob
+        result = provider.handle_tool_call("memory", {
+            "action": "search",
+            "query": "Emma works on",
+            "locale": "en",
+        })
+        data = json.loads(result)
+        assert data.get("count", 0) >= 1, "Emma's memory should be found"
+        contents = [item.get("content", "") for item in data.get("results", [])]
+        bob_found = any("Bob" in c for c in contents)
+        assert not bob_found, f"Bob should not appear in Emma-only query. Got: {contents}"
+
+        # Query Bob specifically — should NOT include Emma
+        result = provider.handle_tool_call("memory", {
+            "action": "search",
+            "query": "Bob works on",
+            "locale": "en",
+        })
+        data = json.loads(result)
+        assert data.get("count", 0) >= 1, "Bob's memory should be found"
+        contents = [item.get("content", "") for item in data.get("results", [])]
+        emma_found = any("Emma" in c for c in contents)
+        assert not emma_found, f"Emma should not appear in Bob-only query. Got: {contents}"
+
+        # Query all colleagues — should find both
+        result = provider.handle_tool_call("memory", {
+            "action": "search",
+            "query": "colleague works on",
+            "locale": "en",
+        })
+        data = json.loads(result)
+        assert data.get("count", 0) >= 2, "Both colleagues' memories should be found"
+
 
 class TestAliasGracefulDegradation:
     """Alias system gracefully degrades when table is missing or empty."""

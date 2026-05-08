@@ -61,7 +61,7 @@ def provider_path(temp_hermes_home):
 
 
 @pytest.fixture
-def personal_assistant_provider(provider_path, fake_env):
+def personal_assistant_provider(provider_path, temp_hermes_home, fake_env):
     """Create a PersonalAssistantProvider with test data."""
     from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
 
@@ -164,6 +164,19 @@ class TestAIAgentMemoryInjection:
         assert "<memory-context>" not in result
         # Should contain the memory
         assert "女朋友喜欢日料" in result or "girlfriend" in result.lower()
+
+    def test_config_memory_provider_loaded_from_hermes_home_config(self, temp_hermes_home, fake_env):
+        """Verify config at HERMES_HOME/config.yaml (not .hermes/config.yaml) is used.
+
+        This verifies the P2 fix: config must be at HERMES_HOME/config.yaml
+        because get_config_path() returns get_hermes_home() / "config.yaml".
+        """
+        from hermes_cli.config import load_config
+
+        config = load_config()
+        assert config.get("memory", {}).get("provider") == "personal_assistant", (
+            f"Expected memory.provider=personal_assistant in config, got: {config.get('memory')}"
+        )
 
     def test_run_conversation_injects_memory_context_into_api_messages(
         self, temp_hermes_home, personal_assistant_provider, fake_env
@@ -275,11 +288,15 @@ class TestAIAgentMemoryInjection:
             f"Captured messages: {[str(m)[:100] for m in captured_api_messages_list]}"
         )
 
-        # Verify the injection is ephemeral - original messages list should NOT have memory-context
-        # (this is implicit since we use api_messages copy, but let's verify the result structure)
-        assert "messages" in result or "final_response" in result, (
-            "run_conversation should return a dict with messages or final_response"
-        )
+        # Verify the injection is ephemeral - result messages should NOT contain memory-context
+        # The injection only goes into api_messages copy, not the original messages list
+        result_messages = result.get("messages", [])
+        for msg in result_messages:
+            if msg.get("role") == "user":
+                content = msg.get("content", "")
+                assert "<memory-context>" not in content, (
+                    f"memory-context leaked into result messages! Content: {content[:200]}"
+                )
 
 
 # =============================================================================

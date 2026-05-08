@@ -67,6 +67,9 @@ class PersonalAssistantProvider(MemoryProvider):
         # FTS search index
         self._search_index: Any = None
         self._search_index_available: bool = False
+        # Semantic embedding index
+        self._semantic_index: Any = None
+        self._semantic_index_available: bool = False
         # Dynamic memory injection
         self._injection_manager: Any = None
 
@@ -156,6 +159,9 @@ class PersonalAssistantProvider(MemoryProvider):
         self._search_index_available = self._search_index.ensure_schema()
         if self._search_index_available:
             self._maybe_rebuild_search_index()
+
+        # Initialize semantic embedding index
+        self._init_semantic_index()
 
         # Initialize dynamic memory injection manager
         from .injection import MemoryInjectionManager, MemoryInjectionConfig
@@ -327,6 +333,71 @@ class PersonalAssistantProvider(MemoryProvider):
             if user:
                 self._search_index.rebuild_all(user["id"])
 
+    def _init_semantic_index(self) -> None:
+        """Initialize semantic embedding index.
+
+        Per spec Section 9: initializes MemoryEmbeddingIndexRepository with
+        config from environment/settings and builds provider.
+        """
+        from .embeddings import EmbeddingConfig, build_embedding_provider
+        from .semantic_index import MemoryEmbeddingIndexRepository
+
+        # Build config from environment or use defaults
+        import os
+        enabled = os.environ.get("HERMES_EMBEDDING_ENABLED", "false").lower() == "true"
+        provider_name = os.environ.get("HERMES_EMBEDDING_PROVIDER", "fake")
+        model = os.environ.get("HERMES_EMBEDDING_MODEL", "fake-model")
+        base_url = os.environ.get("HERMES_EMBEDDING_BASE_URL", "")
+        api_key_env = os.environ.get("HERMES_EMBEDDING_API_KEY_ENV", "")
+
+        config = EmbeddingConfig(
+            enabled=enabled,
+            provider=provider_name,
+            model=model,
+            base_url=base_url,
+            api_key_env=api_key_env,
+        )
+
+        # Build provider
+        provider = build_embedding_provider(config)
+
+        # Create repository
+        self._semantic_index = MemoryEmbeddingIndexRepository(
+            self._conn, provider, config
+        )
+        self._semantic_index_available = self._semantic_index.is_available()
+
+        if self._semantic_index_available:
+            # Ensure schema exists
+            self._semantic_index.ensure_schema()
+            # Maybe rebuild if needed
+            self._maybe_rebuild_semantic_index()
+
+    def _maybe_rebuild_semantic_index(self) -> None:
+        """Rebuild semantic index if it is empty but current_memory_versions has data.
+
+        Per spec Section 9.2: only rebuild if embeddings are missing and data exists.
+        """
+        if not self._semantic_index_available or self._semantic_index is None:
+            return
+
+        # Check if semantic index is empty
+        user = self._user_repo.get_by_username(DEFAULT_OWNER_USERNAME)
+        if not user:
+            return
+
+        stats = self._semantic_index.get_stats()
+        if stats["embedding_count"] > 0:
+            return
+
+        # Check if current_memory_versions has data
+        cursor = self._conn.execute("SELECT COUNT(*) FROM current_memory_versions")
+        current_count = cursor.fetchone()[0]
+
+        if current_count > 0:
+            # Semantic index is empty but memories exist - rebuild
+            self._semantic_index.rebuild_all(user["id"])
+
     def _sync_fts_for_stream(self, stream_id: int) -> None:
         """Sync a stream's current version to FTS index.
 
@@ -351,6 +422,31 @@ class PersonalAssistantProvider(MemoryProvider):
             self._search_index.delete_stream(stream_id)
         except Exception as e:
             logger.warning("FTS delete failed for stream %s: %s", stream_id, e)
+
+    def _sync_semantic_for_stream(self, stream_id: int) -> None:
+        """Sync a stream's current version to semantic embedding index.
+
+        Per spec Section 9.3: upsert after write. Silently ignores
+        failures so semantic index issues don't affect memory writes.
+        """
+        if not self._semantic_index_available or self._semantic_index is None:
+            return
+        try:
+            self._semantic_index.upsert_current_stream(stream_id)
+        except Exception as e:
+            logger.warning("Semantic upsert failed for stream %s: %s", stream_id, e)
+
+    def _delete_semantic_for_stream(self, stream_id: int) -> None:
+        """Delete a stream's semantic embedding.
+
+        Per spec Section 9.3. Silently ignores failures.
+        """
+        if not self._semantic_index_available or self._semantic_index is None:
+            return
+        try:
+            self._semantic_index.delete_stream(stream_id)
+        except Exception as e:
+            logger.warning("Semantic delete failed for stream %s: %s", stream_id, e)
 
     def _get_or_create_user(self, user_id: str) -> dict:
         """Get or create an app user.
@@ -512,6 +608,9 @@ class PersonalAssistantProvider(MemoryProvider):
         # Sync FTS index (per spec section 10.3)
         self._sync_fts_for_stream(stream["id"])
 
+        # Sync semantic index (per spec Section 9.3)
+        self._sync_semantic_for_stream(stream["id"])
+
         return {
             "success": True,
             "fact_id": str(version["id"]),
@@ -599,6 +698,7 @@ class PersonalAssistantProvider(MemoryProvider):
                 source_ref=str(result["id"]),
             )
             self._sync_fts_for_stream(result["id"])
+            self._sync_semantic_for_stream(result["id"])
         return result
 
     def _detect_locale(self) -> str:
@@ -1356,6 +1456,9 @@ class PersonalAssistantProvider(MemoryProvider):
         # Sync FTS index (per spec section 10.5)
         self._sync_fts_for_stream(current_version["stream_id"])
 
+        # Sync semantic index (per spec Section 9.3)
+        self._sync_semantic_for_stream(current_version["stream_id"])
+
         return json.dumps({"success": True})
 
     def _action_remove(self, args: dict[str, Any]) -> str:
@@ -1379,6 +1482,9 @@ class PersonalAssistantProvider(MemoryProvider):
 
         # Delete FTS rows for this stream (per spec section 10.6)
         self._delete_fts_for_stream(version["stream_id"])
+
+        # Delete semantic embedding for this stream (per spec Section 9.3)
+        self._delete_semantic_for_stream(version["stream_id"])
 
         return json.dumps({"success": True})
 

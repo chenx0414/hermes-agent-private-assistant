@@ -197,6 +197,56 @@ class MemoryRetriever:
                         else:
                             fts_candidates.append(fts_row)
 
+        # Try semantic search if available (Phase 5: Retriever Fusion)
+        semantic_candidates: list[dict] = []
+        semantic_scores: dict[tuple[int, int], float] = {}
+        try:
+            from .semantic_index import MemoryEmbeddingIndexRepository
+            from .embeddings import build_embedding_provider, EmbeddingConfig
+
+            # Build config from environment
+            import os
+            enabled = os.environ.get("HERMES_EMBEDDING_ENABLED", "false").lower() == "true"
+            if enabled:
+                config = EmbeddingConfig(
+                    enabled=True,
+                    provider=os.environ.get("HERMES_EMBEDDING_PROVIDER", "fake"),
+                    model=os.environ.get("HERMES_EMBEDDING_MODEL", "fake-model"),
+                )
+                provider = build_embedding_provider(config)
+                semantic_repo = MemoryEmbeddingIndexRepository(self.conn, provider, config)
+
+                if semantic_repo.is_available():
+                    semantic_results = semantic_repo.search(
+                        owner_user_id=owner_user_id,
+                        query=resolution.original_query,
+                        category_code=resolution.category_code,
+                        subject_person_id=resolution.subject_person_id,
+                        related_person_id=resolution.related_person_id,
+                        limit=50,
+                    )
+                    if semantic_results:
+                        # Enrich semantic results with full context
+                        enriched_rows = stream_repo.get_current_memories_for_owner(
+                            owner_user_id,
+                            limit=50,
+                        )
+                        enriched_map = {r["stream_id"]: r for r in enriched_rows}
+
+                        for sem_row in semantic_results:
+                            sid = sem_row["stream_id"]
+                            sem_score = sem_row.get("semantic_score", 0.0)
+                            if sid in enriched_map:
+                                enriched = dict(enriched_map[sid])
+                                enriched["semantic_score"] = sem_score
+                                semantic_candidates.append(enriched)
+                            else:
+                                semantic_candidates.append(sem_row)
+                            semantic_scores[(sid, sem_row.get("version_id", sid))] = sem_score
+        except Exception:
+            # Semantic search failures should not break retrieval
+            pass
+
         # Merge candidates using (stream_id, version_id) deduplication
         # Per spec section 11.2: structured candidates are primary, FTS supplements
         # Track FTS rank per candidate for variable boost (lower bm25 = more relevant)
@@ -215,6 +265,12 @@ class MemoryRetriever:
             candidate_map[key] = row
 
         for row in fts_candidates:
+            key = (row["stream_id"], row["version_id"])
+            if key not in candidate_map:
+                candidate_map[key] = row
+
+        # Add semantic candidates (Phase 5: Retriever Fusion)
+        for row in semantic_candidates:
             key = (row["stream_id"], row["version_id"])
             if key not in candidate_map:
                 candidate_map[key] = row
@@ -239,6 +295,15 @@ class MemoryRetriever:
                     fts_boost = 5.0
                 score += fts_boost
                 reasons = reasons + ("fts",)
+
+            # Apply semantic score boost (Phase 5: Retriever Fusion)
+            # Semantic score is cosine similarity (0-1), scaled to comparable range
+            if key in semantic_scores:
+                sem_score = semantic_scores[key]
+                # Scale semantic score: 0.35-0.5 similarity -> 15-40 point boost
+                sem_boost = (sem_score - 0.35) * 100 if sem_score >= 0.35 else 0
+                score += sem_boost
+                reasons = reasons + ("semantic",)
 
             if score > 0:
                 result = self._row_to_result(row, score, reasons)

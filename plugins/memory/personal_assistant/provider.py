@@ -67,6 +67,8 @@ class PersonalAssistantProvider(MemoryProvider):
         # FTS search index
         self._search_index: Any = None
         self._search_index_available: bool = False
+        # Dynamic memory injection
+        self._injection_manager: Any = None
 
     @property
     def name(self) -> str:
@@ -154,6 +156,16 @@ class PersonalAssistantProvider(MemoryProvider):
         self._search_index_available = self._search_index.ensure_schema()
         if self._search_index_available:
             self._maybe_rebuild_search_index()
+
+        # Initialize dynamic memory injection manager
+        from .injection import MemoryInjectionManager, MemoryInjectionConfig
+        self._injection_manager = MemoryInjectionManager(
+            conn=self._conn,
+            query_resolver=self._query_resolver,
+            retriever=self._retriever,
+            user_repo=self._user_repo,
+            config=MemoryInjectionConfig(),
+        )
 
     def _run_migrations(self) -> None:
         """Run schema migrations if needed.
@@ -611,37 +623,25 @@ class PersonalAssistantProvider(MemoryProvider):
         )
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
-        """Prefetch relevant memories using MemoryRetriever and format for context injection."""
-        if not self._initialized:
+        """Prefetch relevant memories using MemoryInjectionManager for context injection.
+
+        Per spec: docx/spec/动态记忆注入_spec.md section 11.2
+        """
+        if not self._initialized or not query:
             return ""
 
-        if not query:
+        if self._injection_manager is None:
             return ""
 
         try:
-            # Get or create owner user
-            user = self._get_or_create_user(self._session_id)
-
-            # Resolve query
-            resolution = self._query_resolver.resolve(
-                owner_user_id=user["id"],
+            return self._injection_manager.build_context(
                 query=query,
-            )
-
-            # Search current memories
-            results = self._retriever.search_current(
-                owner_user_id=user["id"],
-                resolution=resolution,
-                limit=5,
-            )
-
-            # Format using retriever's format_prefetch
-            return self._retriever.format_prefetch(
-                results=results,
+                session_id=session_id or self._session_id,
                 locale=self._locale,
-                limit=5,
+                turn_number=self._turn_count,
             )
         except Exception:
+            logger.debug("Personal assistant dynamic prefetch failed", exc_info=True)
             return ""
 
     def _generate_suggestions(self, query: str) -> str:

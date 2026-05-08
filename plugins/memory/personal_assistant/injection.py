@@ -1,0 +1,596 @@
+"""Dynamic Memory Injection for Personal Assistant.
+
+Per spec: docx/spec/动态记忆注入_spec.md
+
+This module provides session-aware, subject-clarified memory injection
+for per-turn context enrichment without polluting system prompts.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import logging
+import re
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .query_resolver import MemoryQueryResolution, MemoryQueryResolver
+    from .retriever import MemoryRetriever, MemorySearchResult
+    from .repositories import AppUserRepository
+
+
+DEFAULT_OWNER_USERNAME = "owner"
+
+
+# =============================================================================
+# Configuration
+# =============================================================================
+
+
+@dataclass(frozen=True)
+class MemoryInjectionConfig:
+    """Configuration for memory injection behavior.
+
+    Per spec section 7.1.
+    """
+
+    max_results: int = 5
+    candidate_limit: int = 8
+    min_score: float = 30.0
+    max_chars: int = 1200
+    max_line_chars: int = 220
+    focus_ttl_turns: int = 6
+    allow_history_injection: bool = True
+    include_header: bool = True
+
+
+# =============================================================================
+# Session Focus
+# =============================================================================
+
+
+@dataclass(frozen=True)
+class SessionFocus:
+    """Session-scoped temporary focus state.
+
+    Per spec section 7.2 / 9.
+
+    This is memory-only state. It is NOT written to SQLite,
+    NOT persisted, NOT shared across sessions.
+    """
+
+    subject_person_id: int | None
+    subject_display_name: str | None
+    related_person_id: int | None
+    related_display_name: str | None
+    relation_type: str | None
+    category_code: str | None
+    last_query: str
+    turn_number: int
+
+
+class SessionFocusTracker:
+    """Tracks session-scoped focus for pronoun消解.
+
+    Per spec section 9.
+    """
+
+    _CHINESE_PRONOUNS = frozenset({
+        "她", "他", "TA", "这个人", "那个人", "对方",
+        "她呢", "他呢", "她呢？", "他呢？",
+    })
+    _ENGLISH_PRONOUNS = frozenset({
+        "she", "he", "her", "him", "they", "them",
+        "that person", "what about her", "what about him",
+    })
+    _OWNER_KEYWORDS = frozenset({
+        "我", "我自己", "myself", "me",
+    })
+
+    def __init__(self, config: MemoryInjectionConfig | None = None) -> None:
+        self._config = config or MemoryInjectionConfig()
+        self._focus_map: dict[str, SessionFocus] = {}
+
+    def get(self, session_id: str, turn_number: int) -> SessionFocus | None:
+        """Get current focus for session, checking TTL expiration."""
+        focus = self._focus_map.get(session_id)
+        if focus is None:
+            return None
+
+        # Check TTL expiration
+        if turn_number - focus.turn_number > self._config.focus_ttl_turns:
+            del self._focus_map[session_id]
+            return None
+
+        return focus
+
+    def apply_if_needed(
+        self,
+        query: str,
+        resolution: MemoryQueryResolution,
+        focus: SessionFocus | None,
+    ) -> MemoryQueryResolution:
+        """Apply session focus to resolution if query is a pronoun without subject."""
+        if focus is None:
+            return resolution
+
+        # Check if query is a pronoun query without explicit subject
+        if not self._is_pronoun_query(query) and resolution.subject_person_id is not None:
+            return resolution
+
+        if resolution.subject_person_id is not None:
+            return resolution
+
+        # Apply focus
+        new_reasons = resolution.reasons + ("session_focus",)
+        return dataclasses.replace(
+            resolution,
+            subject_person_id=focus.subject_person_id,
+            scope="person",
+            person_reference=focus.subject_display_name,
+            reasons=new_reasons,
+        )
+
+    def update(
+        self,
+        session_id: str,
+        turn_number: int,
+        query: str,
+        resolution: MemoryQueryResolution,
+        results: list[MemorySearchResult],
+    ) -> None:
+        """Update session focus from resolution and results."""
+        # Priority 1: resolution.subject_person_id
+        subject_person_id = resolution.subject_person_id
+        subject_display_name = resolution.person_reference
+
+        # Priority 2: resolution.related_person_id
+        related_person_id = resolution.related_person_id
+        related_display_name: str | None = None
+
+        # Don't focus on Owner unless explicitly about owner
+        if subject_person_id == 1 and resolution.person_reference not in self._OWNER_KEYWORDS:
+            # For relationship queries, shift focus to related_person
+            if related_person_id is not None and resolution.mode == "relationship":
+                subject_person_id = related_person_id
+                subject_display_name = resolution.person_reference
+                related_person_id = 1  # Owner becomes the related
+                related_display_name = "Owner"
+            else:
+                subject_person_id = None
+                subject_display_name = None
+
+        # Priority 3: top result subject_person_id (not Owner)
+        if subject_person_id is None and results:
+            top = results[0]
+            if top.subject_person_id != 1:  # Not Owner
+                subject_person_id = top.subject_person_id
+                subject_display_name = top.subject_display_name
+
+        # Priority 4: top relationship result related_person_id
+        if related_person_id is None and results:
+            for r in results:
+                if r.category_code == "relationship" and r.related_person_id is not None:
+                    related_person_id = r.related_person_id
+                    related_display_name = r.related_display_name
+                    break
+
+        if subject_person_id is None:
+            # No valid focus to set
+            if session_id in self._focus_map:
+                del self._focus_map[session_id]
+            return
+
+        focus = SessionFocus(
+            subject_person_id=subject_person_id,
+            subject_display_name=subject_display_name,
+            related_person_id=related_person_id,
+            related_display_name=related_display_name,
+            relation_type=resolution.relation_type,
+            category_code=resolution.category_code,
+            last_query=query,
+            turn_number=turn_number,
+        )
+        self._focus_map[session_id] = focus
+
+    def _is_pronoun_query(self, query: str) -> bool:
+        """Check if query is a pronoun-only query."""
+        normalized = query.lower().strip()
+        # Strip trailing punctuation for check
+        normalized = normalized.rstrip("?？.,，")
+        return (
+            normalized in self._CHINESE_PRONOUNS
+            or normalized in self._ENGLISH_PRONOUNS
+            or query.strip().endswith("呢") and len(query.strip()) <= 5
+            or query.strip().endswith("?") and len(query.strip()) <= 10
+        )
+
+
+# =============================================================================
+# Injection Decision
+# =============================================================================
+
+
+@dataclass(frozen=True)
+class MemoryInjectionDecision:
+    """Result of injection decision.
+
+    Per spec section 7.3.
+    """
+
+    should_inject: bool
+    context: str = ""
+    reason: str = ""
+    resolution: MemoryQueryResolution | None = None
+    results: tuple[MemorySearchResult, ...] = ()
+
+
+# =============================================================================
+# Injection Policy
+# =============================================================================
+
+
+class MemoryInjectionPolicy:
+    """Policy for filtering and deciding memory injection.
+
+    Per spec section 8.
+    """
+
+    _GREETINGS = frozenset({
+        # Chinese
+        "你好", "早上好", "中午好", "下午好", "晚上好", "晚安",
+        "嗨", "嗨！", "您好", "各位好",
+        # English
+        "hello", "hi", "hey", "greetings", "good morning", "good afternoon",
+        "good evening",
+        # Common responses
+        "谢谢", "thanks", "thank you", "好的", "好", "ok", "okay",
+        "收到", "明白", "了解", "sure", "yes", "yep",
+    })
+    _WEAK_REASONS = frozenset({"inferred_category", "generic_fts"})
+
+    def __init__(self, config: MemoryInjectionConfig | None = None) -> None:
+        self._config = config or MemoryInjectionConfig()
+
+    def should_attempt(self, query: str) -> bool:
+        """Check if query warrants memory injection attempt.
+
+        Per spec section 8.1.
+        """
+        if not query or not query.strip():
+            return False
+
+        normalized = query.strip().lower()
+
+        # Pure punctuation
+        if not re.search(r"\w", normalized):
+            return False
+
+        # Empty after stripping punctuation
+        stripped = re.sub(r"[^\w\s]", "", normalized).strip()
+        if not stripped:
+            return False
+
+        # Simple greeting check (length + known greeting word)
+        if len(stripped) <= 3 and stripped in self._GREETINGS:
+            return False
+
+        # Short but may rely on session focus
+        if len(stripped) <= 5 and stripped in {
+            "她呢", "他呢", "emma?", "女朋友呢", "日料？",
+            "她?", "他?", "she?", "he?",
+        }:
+            return True
+
+        # Greeting patterns
+        if stripped in self._GREETINGS:
+            return False
+
+        return True
+
+    def filter_results(
+        self,
+        query: str,
+        resolution: MemoryQueryResolution,
+        results: list[MemorySearchResult],
+    ) -> list[MemorySearchResult]:
+        """Filter results based on policy rules.
+
+        Per spec section 8.3 - 8.5.
+        """
+        if not results:
+            return []
+
+        # Check ambiguous alias
+        if resolution.needs_clarification:
+            return []
+
+        # Check score threshold (with relaxations)
+        min_score = self._get_effective_min_score(resolution)
+        filtered: list[MemorySearchResult] = []
+
+        for r in results:
+            # Score check
+            if r.score < min_score:
+                continue
+
+            # Weak match filtering (spec section 8.3)
+            if not self._has_text_or_fts_match(r, resolution):
+                # Only allow category match if there's structural signal
+                if not self._has_structural_signal(resolution):
+                    continue
+
+            # Person scope check: if query was person-scoped, filter by subject
+            if resolution.scope == "person" and resolution.subject_person_id is not None:
+                if r.subject_person_id != resolution.subject_person_id:
+                    continue
+
+            filtered.append(r)
+
+        # Deduplicate by stream_id (spec section 8.5)
+        seen: set[int] = set()
+        deduped: list[MemorySearchResult] = []
+        for r in filtered:
+            if r.stream_id not in seen:
+                seen.add(r.stream_id)
+                deduped.append(r)
+
+        # Sort by score desc, importance desc, recorded_at desc, stream_id asc (spec section 8.6)
+        deduped.sort(
+            key=lambda x: (-x.score, -x.importance, x.recorded_at or "", x.stream_id)
+        )
+
+        return deduped
+
+    def _has_text_or_fts_match(self, r: MemorySearchResult, resolution: MemoryQueryResolution) -> bool:
+        """Check if result has text or FTS match reason."""
+        text_fts_reasons = frozenset({
+            "fts", "summary", "content", "tag", "stream_key",
+            "subject_person", "related_person", "relationship",
+        })
+        return bool(set(r.match_reasons) & text_fts_reasons)
+
+    def _has_structural_signal(self, resolution: MemoryQueryResolution) -> bool:
+        """Check if resolution has explicit structural signal."""
+        return (
+            resolution.subject_person_id is not None
+            or resolution.related_person_id is not None
+            or resolution.mode == "relationship"
+            or resolution.mode == "person_overview"
+        )
+
+    def _get_effective_min_score(self, resolution: MemoryQueryResolution) -> float:
+        """Get effective minimum score based on relaxations.
+
+        Per spec section 8.4.
+        """
+        base = self._config.min_score
+
+        if self._has_structural_signal(resolution):
+            # Relaxed threshold for structural matches
+            return base * 0.7
+
+        return base
+
+
+# =============================================================================
+# Injection Formatter
+# =============================================================================
+
+
+class MemoryInjectionFormatter:
+    """Formats memory search results for injection.
+
+    Per spec section 10.
+    """
+
+    def format(
+        self,
+        results: list[MemorySearchResult],
+        *,
+        locale: str = "zh",
+        max_results: int = 5,
+        max_chars: int = 1200,
+        max_line_chars: int = 220,
+        include_header: bool = True,
+    ) -> str:
+        """Format results for injection.
+
+        Produces:
+        Relevant memories:
+        - [Owner / interest] 喜欢摄影。
+        - [女朋友 / interest] 喜欢日料。
+        - [Owner -> 女朋友 / relationship] romantic_partner。
+
+        Per spec section 10.
+        """
+        if not results:
+            return ""
+
+        lines: list[str] = []
+        if include_header:
+            lines.append("Relevant memories:")
+
+        total_chars = sum(len(l) for l in lines)
+        remaining_chars = max_chars - total_chars
+
+        for r in results[:max_results]:
+            line = self._format_line(r, locale)
+
+            # Truncate long lines
+            if len(line) > max_line_chars:
+                line = line[: max_line_chars - 3] + "..."
+
+            # Check if adding this line would exceed budget
+            if total_chars + len(line) > max_chars:
+                # Try to fit a truncated version
+                available = remaining_chars - 1  # newline
+                if available > 20:
+                    truncated = line[:available]
+                    lines.append(truncated + "...")
+                break
+
+            lines.append(line)
+            total_chars += len(line) + 1  # +1 for newline
+            remaining_chars = max_chars - total_chars
+
+        return "\n".join(lines)
+
+    def _format_line(self, r: MemorySearchResult, locale: str) -> str:
+        """Format a single memory line."""
+        if r.category_code == "relationship":
+            # [Owner -> 女朋友 / relationship] romantic_partner
+            subject = self._safe_subject_name(r.subject_display_name)
+            related = r.related_display_name or ""
+            category = r.category_code
+            summary = r.summary or ""
+            return f"- [{subject} -> {related} / {category}] {summary}"
+        else:
+            # [女朋友 / interest] 喜欢日料。
+            subject = self._safe_subject_name(r.subject_display_name)
+            category = r.category_code
+            summary = r.summary or ""
+            return f"- [{subject} / {category}] {summary}"
+
+    def _safe_subject_name(self, name: str | None) -> str:
+        """Get safe subject name."""
+        if name is None:
+            return "Unknown"
+        if name in ("Myself", "myself", "我"):
+            return "Owner"
+        return name
+
+
+# =============================================================================
+# Injection Manager
+# =============================================================================
+
+
+class MemoryInjectionManager:
+    """Orchestrates dynamic memory injection.
+
+    Per spec section 13.
+    """
+
+    def __init__(
+        self,
+        conn: Any,
+        query_resolver: MemoryQueryResolver,
+        retriever: MemoryRetriever,
+        user_repo: AppUserRepository,
+        config: MemoryInjectionConfig | None = None,
+    ) -> None:
+        self._conn = conn
+        self._query_resolver = query_resolver
+        self._retriever = retriever
+        self._user_repo = user_repo
+        self._config = config or MemoryInjectionConfig()
+        self._policy = MemoryInjectionPolicy(self._config)
+        self._formatter = MemoryInjectionFormatter()
+        self._focus_tracker = SessionFocusTracker(self._config)
+
+    def build_context(
+        self,
+        *,
+        query: str,
+        session_id: str,
+        locale: str = "zh",
+        turn_number: int = 0,
+    ) -> str:
+        """Build memory injection context for the given query.
+
+        Per spec section 13.1.
+        """
+        decision = self.decide(
+            query=query,
+            session_id=session_id,
+            locale=locale,
+            turn_number=turn_number,
+        )
+        return decision.context if decision.should_inject else ""
+
+    def decide(
+        self,
+        *,
+        query: str,
+        session_id: str,
+        locale: str = "zh",
+        turn_number: int = 0,
+    ) -> MemoryInjectionDecision:
+        """Make injection decision.
+
+        Per spec section 13.2.
+        """
+        # Skip policy
+        if not self._policy.should_attempt(query):
+            return MemoryInjectionDecision(False, reason="skip_query")
+
+        # Get owner
+        owner = self._user_repo.get_or_create(DEFAULT_OWNER_USERNAME)
+        owner_user_id = owner["id"]
+
+        # Resolve query
+        resolution = self._query_resolver.resolve(
+            owner_user_id=owner_user_id,
+            query=query,
+        )
+
+        # Check clarification
+        if resolution.needs_clarification:
+            return MemoryInjectionDecision(
+                False,
+                reason="ambiguous_alias",
+                resolution=resolution,
+            )
+
+        # Apply session focus
+        focus = self._focus_tracker.get(session_id, turn_number)
+        resolution = self._focus_tracker.apply_if_needed(
+            query=query,
+            resolution=resolution,
+            focus=focus,
+        )
+
+        # Search current memories
+        results = self._retriever.search_current(
+            owner_user_id=owner_user_id,
+            resolution=resolution,
+            limit=self._config.candidate_limit,
+        )
+
+        # Filter results
+        filtered = self._policy.filter_results(query, resolution, results)
+
+        if not filtered:
+            return MemoryInjectionDecision(False, reason="no_relevant_results")
+
+        # Format
+        context = self._formatter.format(
+            results=filtered,
+            locale=locale,
+            max_results=self._config.max_results,
+            max_chars=self._config.max_chars,
+            max_line_chars=self._config.max_line_chars,
+            include_header=self._config.include_header,
+        )
+
+        if not context:
+            return MemoryInjectionDecision(False, reason="empty_formatted_context")
+
+        # Update focus
+        self._focus_tracker.update(
+            session_id=session_id,
+            turn_number=turn_number,
+            query=query,
+            resolution=resolution,
+            results=filtered,
+        )
+
+        return MemoryInjectionDecision(
+            True,
+            context=context,
+            reason="formatted",
+            resolution=resolution,
+            results=tuple(filtered),
+        )

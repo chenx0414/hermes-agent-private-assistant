@@ -618,19 +618,6 @@ class MemoryInjectionPolicy:
 
         return False
 
-    def _get_effective_min_score(self, resolution: MemoryQueryResolution) -> float:
-        """Get effective minimum score based on relaxations.
-
-        Per spec section 8.4.
-        """
-        base = self._config.min_score
-
-        if self._has_structural_signal(resolution):
-            # Relaxed threshold for structural matches
-            return base * 0.7
-
-        return base
-
 
 # =============================================================================
 # Injection Formatter

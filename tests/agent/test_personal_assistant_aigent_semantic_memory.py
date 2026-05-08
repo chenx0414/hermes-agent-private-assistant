@@ -210,10 +210,13 @@ class TestAIAgentMemoryInjection:
             "AIAgent should have _memory_manager when skip_memory=False and config has provider"
         )
 
-        # Verify provider was added (providers property returns list of providers)
+        # Verify personal_assistant provider was auto-loaded from HERMES_HOME/config.yaml
         providers = agent._memory_manager.providers
         assert len(providers) > 0, (
             f"Memory manager should have at least one provider. Got: {providers}"
+        )
+        assert any(p.name == "personal_assistant" for p in providers), (
+            f"Expected 'personal_assistant' provider, got: {[p.name for p in providers]}"
         )
 
     def test_run_conversation_injects_memory_context_into_api_messages(

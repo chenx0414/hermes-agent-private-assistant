@@ -1603,3 +1603,42 @@ class TestRegressionScenarios:
         for query in generic_queries:
             context = provider.prefetch(query, session_id="s1")
             assert context == "", f"Query {query!r} should not inject, got: {context!r}"
+
+    def test_help_query_with_person_reference_should_inject(self, provider):
+        """Help query with person reference should still inject relevant memory.
+
+        Queries like '帮我查一下女朋友喜欢什么' or '请帮我看看 Emma 在做什么'
+        contain a help pattern BUT also have a resolvable person reference.
+        These should NOT be blocked - they are memory queries about a specific person.
+        """
+        # Add girlfriend and Emma memories
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_zh": "女朋友喜欢日料",
+            "category": "interest",
+            "person_name": "女朋友",
+            "relation": "女朋友",
+            "locale": "zh",
+        })
+
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "Emma is working on backend",
+            "category": "project",
+            "person_name": "Emma",
+            "relation": "colleague",
+            "locale": "en",
+        })
+
+        # These contain help patterns BUT also person references - should still inject
+        person_help_queries = [
+            "帮我查一下女朋友喜欢什么",
+            "请帮我看看 Emma 在做什么",
+            "帮我查查小王的兴趣爱好",
+        ]
+
+        for query in person_help_queries:
+            context = provider.prefetch(query, session_id="s1")
+            # These queries have person references, so they should resolve and inject
+            # (exact content depends on whether the person is in memory)
+            assert context != "", f"Query {query!r} should inject when it has person reference, got empty"

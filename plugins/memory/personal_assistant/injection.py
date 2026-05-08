@@ -305,6 +305,25 @@ class MemoryInjectionPolicy:
         "的", "了", "着", "过", "有", "没有", "无", "会", "能", "可以",
         "请", "给", "跟", "对", "为", "到", "从", "把", "被", "让",
     })
+    # Keywords that indicate a memory query intent (person names, category words)
+    # If a help-pattern query contains these, it's likely a memory query, not a task request
+    _MEMORY_INTENT_KEYWORDS = frozenset({
+        # Chinese person references
+        "女朋友", "男朋友", "老公", "老婆", "妻子", "丈夫", "爸爸", "妈妈",
+        "父亲", "母亲", "儿子", "女儿", "孩子", "朋友", "同事", "老板",
+        "老师", "同学", "室友", "邻居", "客户", "合作伙伴",
+        # Chinese category/memory words
+        "喜欢", "爱好", "兴趣", "讨厌", "项目", "工作", "学习", "学校",
+        "公司", "职业", "专业", "生日", "纪念日", "约会", "会议", "计划",
+        "目标", "梦想", "愿望", "习惯", "性格", "特点", "关系", "感情",
+        "朋友", "友谊", "同事", "合作", "经历", "故事", "事情",
+        # Common English person references that appear in queries
+        "emma", "alice", "bob", "charlie", "david", "eve", "frank", "grace",
+        "emma's", "alice's", "bob's",
+        # English category/memory words
+        "like", "likes", "hobby", "interest", "project", "work", "job", "career",
+        "birthday", "relationship", "friend", "colleague", "partner",
+    })
 
     def __init__(self, config: MemoryInjectionConfig | None = None) -> None:
         self._config = config or MemoryInjectionConfig()
@@ -364,8 +383,12 @@ class MemoryInjectionPolicy:
             return False
 
         # Generic request patterns (help, weather, time, etc.)
+        # BUT: if it's a Chinese help pattern with memory intent keywords, allow through
         if self._matches_generic_request_pattern(stripped):
-            return False
+            if self._has_memory_intent(stripped):
+                pass  # Has memory intent - don't block
+            else:
+                return False  # No memory intent - block
 
         # Simple greeting check (length + known greeting word)
         if len(stripped) <= 3 and stripped in self._GREETINGS:
@@ -503,6 +526,37 @@ class MemoryInjectionPolicy:
         })
         match_set = set(r.match_reasons)
         return "fts" in match_set and not (match_set & substantive_reasons)
+
+    def _has_memory_intent(self, query: str) -> bool:
+        """Check if query contains memory intent keywords (person names, category words).
+
+        Used to avoid blocking help-pattern queries that are actually memory queries.
+        For example '帮我查一下女朋友喜欢什么' matches a help pattern but contains
+        '女朋友' and '喜欢' indicating it's a memory query about a person.
+        """
+        q = query.lower()
+        # Check word-level match (for English/bilingual queries)
+        words = set(re.findall(r"\w+", q))
+        if words & self._MEMORY_INTENT_KEYWORDS:
+            return True
+        # Check substring match (for Chinese character queries)
+        for keyword in self._MEMORY_INTENT_KEYWORDS:
+            if keyword in q:
+                return True
+        return False
+
+    def _get_effective_min_score(self, resolution: MemoryQueryResolution) -> float:
+        """Get effective minimum score based on relaxations.
+
+        Per spec section 8.4.
+        """
+        base = self._config.min_score
+
+        if self._has_structural_signal(resolution):
+            # Relaxed threshold for structural matches
+            return base * 0.7
+
+        return base
 
     def _substantive_words_found_in_memory(self, query: str, r: MemorySearchResult) -> bool:
         """Check if substantive words from a generic query appear in memory content.

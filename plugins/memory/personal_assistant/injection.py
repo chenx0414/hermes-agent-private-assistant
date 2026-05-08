@@ -478,12 +478,29 @@ class MemoryInjectionPolicy:
         return deduped
 
     def _has_text_or_fts_match(self, r: MemorySearchResult, resolution: MemoryQueryResolution) -> bool:
-        """Check if result has text or FTS match reason."""
+        """Check if result has text or FTS match reason.
+
+        Includes 'semantic' match reason when semantic_score is above
+        injection_min_similarity threshold (0.48).
+        """
         text_fts_reasons = frozenset({
             "fts", "summary", "content", "tag", "stream_key",
             "subject_person", "related_person", "relationship",
         })
-        return bool(set(r.match_reasons) & text_fts_reasons)
+        reasons = set(r.match_reasons)
+
+        # Check standard text/FTS reasons
+        if reasons & text_fts_reasons:
+            return True
+
+        # Check semantic reason with similarity threshold
+        if "semantic" in reasons:
+            # semantic_score must be above injection_min_similarity threshold
+            sem_score = r.semantic_score
+            if sem_score is not None and sem_score >= 0.48:
+                return True
+
+        return False
 
     def _has_structural_signal(self, resolution: MemoryQueryResolution) -> bool:
         """Check if resolution has explicit structural signal."""

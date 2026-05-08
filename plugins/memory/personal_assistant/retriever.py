@@ -68,6 +68,7 @@ class MemorySearchResult:
     recorded_at: str | None
     score: float
     match_reasons: tuple[str, ...] = field(default_factory=tuple)
+    semantic_score: float | None = None
 
 
 # =============================================================================
@@ -212,6 +213,8 @@ class MemoryRetriever:
                     enabled=True,
                     provider=os.environ.get("HERMES_EMBEDDING_PROVIDER", "fake"),
                     model=os.environ.get("HERMES_EMBEDDING_MODEL", "fake-model"),
+                    base_url=os.environ.get("HERMES_EMBEDDING_BASE_URL", ""),
+                    api_key_env=os.environ.get("HERMES_EMBEDDING_API_KEY_ENV", ""),
                 )
                 provider = build_embedding_provider(config)
                 semantic_repo = MemoryEmbeddingIndexRepository(self.conn, provider, config)
@@ -478,6 +481,7 @@ class MemoryRetriever:
             recorded_at=row.get("recorded_at"),
             score=round(score, 1),
             match_reasons=reasons,
+            semantic_score=row.get("semantic_score"),
         )
 
     def _score_result(

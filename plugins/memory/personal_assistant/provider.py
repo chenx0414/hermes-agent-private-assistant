@@ -377,8 +377,14 @@ class PersonalAssistantProvider(MemoryProvider):
         """Rebuild semantic index if it is empty but current_memory_versions has data.
 
         Per spec Section 9.2: only rebuild if embeddings are missing and data exists.
+        Respects rebuild_on_startup config.
         """
         if not self._semantic_index_available or self._semantic_index is None:
+            return
+
+        # Check rebuild_on_startup config
+        config = self._semantic_index._config
+        if not config.rebuild_on_startup:
             return
 
         # Check if semantic index is empty

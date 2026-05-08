@@ -108,8 +108,13 @@ class DocumentBuilder:
         # Extract content - may be a dict with en/zh keys or a plain string
         content_raw = value_json.get("content", "")
         if isinstance(content_raw, dict):
-            # Extract text from bilingual content dict
-            content = content_raw.get("en") or content_raw.get("zh") or ""
+            # Extract and concatenate all text from bilingual content dict
+            parts = []
+            for lang in ("en", "zh"):
+                val = content_raw.get(lang)
+                if val and isinstance(val, str):
+                    parts.append(val)
+            content = " ".join(parts)
         else:
             content = str(content_raw) if content_raw else ""
 

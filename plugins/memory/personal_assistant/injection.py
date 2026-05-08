@@ -115,10 +115,11 @@ class SessionFocusTracker:
         if focus is None:
             return resolution
 
-        # Check if query is a pronoun query without explicit subject
-        if not self._is_pronoun_query(query) and resolution.subject_person_id is not None:
+        # Focus ONLY applies to pronoun/follow-up queries
+        if not self._is_pronoun_query(query):
             return resolution
 
+        # If query already has explicit subject, don't override
         if resolution.subject_person_id is not None:
             return resolution
 
@@ -195,16 +196,50 @@ class SessionFocusTracker:
         self._focus_map[session_id] = focus
 
     def _is_pronoun_query(self, query: str) -> bool:
-        """Check if query is a pronoun-only query."""
+        """Check if query is a pronoun-based follow-up question.
+
+        Includes:
+        - Pure pronouns: 她, 他, she, he, her, him
+        - Short pronoun questions ending with 呢 or ?: 她呢?, she?
+        - Follow-up patterns: what about her, 她呢
+        - Questions starting with pronoun + vague predicate: 她在做什么, 他呢
+        """
         normalized = query.lower().strip()
-        # Strip trailing punctuation for check
-        normalized = normalized.rstrip("?？.,，")
-        return (
-            normalized in self._CHINESE_PRONOUNS
-            or normalized in self._ENGLISH_PRONOUNS
-            or query.strip().endswith("呢") and len(query.strip()) <= 5
-            or query.strip().endswith("?") and len(query.strip()) <= 10
-        )
+        stripped = normalized.rstrip("?？.,，")
+
+        # Pure pronouns (after stripping punctuation)
+        if stripped in self._CHINESE_PRONOUNS or stripped in self._ENGLISH_PRONOUNS:
+            return True
+
+        # Short 呢 patterns (中文追问)
+        if query.strip().endswith("呢") and len(query.strip()) <= 12:
+            return True
+
+        # Short ? patterns that are clearly follow-ups (not full questions)
+        if query.strip().endswith("?") and len(query.strip()) <= 10:
+            # Short single-word + ? like "she?", "her?"
+            if stripped in ["she", "her", "he", "him", "they", "them"]:
+                return True
+
+        # Chinese: check if starts with pronoun followed by common verbs
+        if stripped and any(stripped.startswith(p) for p in ["她", "他", "它"]):
+            remaining = stripped[1:]
+            chinese_verbs = {"在", "是", "做", "有", "没", "怎么", "如何", "啥"}
+            if any(v in remaining for v in chinese_verbs):
+                return True
+
+        # what about her / him / them pattern
+        if "about" in stripped and any(p in stripped for p in ["her", "him", "them", "she", "he", "they"]):
+            return True
+
+        # English: check if starts with pronoun followed by common words
+        words = stripped.split()
+        if words and words[0] in {"she", "he", "they", "her", "him", "it"}:
+            english_verbs = {"is", "are", "was", "were", "doing", "does", "did", "what", "how", "when", "where", "about", "has", "had", "been"}
+            if any(w in english_verbs for w in words[1:]):
+                return True
+
+        return False
 
 
 # =============================================================================
@@ -249,6 +284,27 @@ class MemoryInjectionPolicy:
         "收到", "明白", "了解", "sure", "yes", "yep",
     })
     _WEAK_REASONS = frozenset({"inferred_category", "generic_fts"})
+    # Generic/stopwords that should not trigger FTS-only injection
+    _GENERIC_WORDS = frozenset({
+        # English stopwords
+        "the", "a", "an", "is", "are", "was", "were", "be", "been", "being",
+        "have", "has", "had", "do", "does", "did", "will", "would", "could",
+        "should", "may", "might", "can", "what", "which", "who", "whom",
+        "this", "that", "these", "those", "i", "you", "he", "she", "it",
+        "we", "they", "me", "him", "her", "us", "them", "my", "your",
+        "his", "its", "our", "their", "how", "when", "where", "why",
+        "and", "or", "but", "in", "on", "at", "to", "for", "of", "with",
+        "by", "from", "up", "about", "into", "through", "during", "before",
+        "after", "above", "below", "between", "under", "again", "further",
+        "then", "once", "here", "there", "all", "each", "few", "more",
+        "most", "other", "some", "such", "no", "nor", "not", "only",
+        "own", "same", "so", "than", "too", "very", "just", "now",
+        # Chinese stopwords (common function words)
+        "的", "了", "在", "是", "我", "你", "他", "她", "它", "这", "那",
+        "么", "什么", "怎么", "如何", "和", "与", "或", "但", "而", "于",
+        "的", "了", "着", "过", "有", "没有", "无", "会", "能", "可以",
+        "请", "给", "跟", "对", "为", "到", "从", "把", "被", "让",
+    })
 
     def __init__(self, config: MemoryInjectionConfig | None = None) -> None:
         self._config = config or MemoryInjectionConfig()
@@ -315,6 +371,10 @@ class MemoryInjectionPolicy:
             if r.score < min_score:
                 continue
 
+            # Generic query + FTS-only match = reject (spec section 8.4)
+            if self._is_generic_query(query) and self._only_has_fts_match(r):
+                continue
+
             # Weak match filtering (spec section 8.3)
             if not self._has_text_or_fts_match(r, resolution):
                 # Only allow category match if there's structural signal
@@ -359,6 +419,39 @@ class MemoryInjectionPolicy:
             or resolution.mode == "relationship"
             or resolution.mode == "person_overview"
         )
+
+    def _is_generic_query(self, query: str) -> bool:
+        """Check if query is mostly generic/stopwords with no substantive content.
+
+        Per spec section 8.4: generic FTS-only queries like 'what is the weather'
+        should not trigger injection based on FTS match alone.
+        """
+        if not query:
+            return True
+
+        # Extract words (alphanumeric sequences)
+        words = re.findall(r"\w+", query.lower())
+        if not words:
+            return True
+
+        # Count substantive (non-generic) words
+        substantive_count = sum(1 for w in words if w not in self._GENERIC_WORDS)
+
+        # If more than half the words are generic, consider it generic
+        return substantive_count == 0 or substantive_count < len(words) / 2
+
+    def _only_has_fts_match(self, r: MemorySearchResult) -> bool:
+        """Check if result has only FTS match without substantive match reasons.
+
+        Returns True if match_reasons only contains 'fts' and nothing substantive
+        (summary, content, tag, subject_person, related_person, relationship).
+        """
+        substantive_reasons = frozenset({
+            "summary", "content", "tag", "stream_key",
+            "subject_person", "related_person", "relationship",
+        })
+        match_set = set(r.match_reasons)
+        return "fts" in match_set and not (match_set & substantive_reasons)
 
     def _get_effective_min_score(self, resolution: MemoryQueryResolution) -> float:
         """Get effective minimum score based on relaxations.

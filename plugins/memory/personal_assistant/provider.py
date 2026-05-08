@@ -1270,6 +1270,10 @@ class PersonalAssistantProvider(MemoryProvider):
                 "is_current": True,
             }
 
+            # Add semantic_score if available
+            if r.semantic_score is not None:
+                fact["semantic_score"] = r.semantic_score
+
             # Add related person if present
             if r.related_person_id is not None:
                 fact["related_person"] = {

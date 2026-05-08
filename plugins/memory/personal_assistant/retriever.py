@@ -277,6 +277,12 @@ class MemoryRetriever:
             key = (row["stream_id"], row["version_id"])
             if key not in candidate_map:
                 candidate_map[key] = row
+            else:
+                # Key already exists (from structured or FTS) - merge semantic_score
+                existing = candidate_map[key]
+                sem_score = row.get("semantic_score")
+                if sem_score is not None:
+                    existing["semantic_score"] = sem_score
 
         # Score and filter all candidates
         scored: list[tuple[float, MemorySearchResult]] = []

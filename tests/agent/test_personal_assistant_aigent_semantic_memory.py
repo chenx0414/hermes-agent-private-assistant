@@ -33,9 +33,9 @@ def temp_hermes_home():
 @pytest.fixture
 def fake_env(temp_hermes_home):
     """Set up fake environment variables for testing."""
-    hermes_dir = temp_hermes_home / ".hermes"
-    hermes_dir.mkdir(parents=True, exist_ok=True)
-    (hermes_dir / "config.yaml").write_text(
+    # Config must be at HERMES_HOME/config.yaml (not .hermes/config.yaml)
+    # because get_config_path() returns get_hermes_home() / "config.yaml"
+    (temp_hermes_home / "config.yaml").write_text(
         """
 memory:
   provider: personal_assistant
@@ -44,12 +44,14 @@ memory:
     os.environ["HERMES_HOME"] = str(temp_hermes_home)
     os.environ["HERMES_EMBEDDING_ENABLED"] = "true"
     os.environ["HERMES_EMBEDDING_PROVIDER"] = "fake"
+    os.environ["OPENROUTER_API_KEY"] = "fake-test-key"
 
     yield
 
     os.environ.pop("HERMES_HOME", None)
     os.environ.pop("HERMES_EMBEDDING_ENABLED", None)
     os.environ.pop("HERMES_EMBEDDING_PROVIDER", None)
+    os.environ.pop("OPENROUTER_API_KEY", None)
 
 
 @pytest.fixture
@@ -162,6 +164,122 @@ class TestAIAgentMemoryInjection:
         assert "<memory-context>" not in result
         # Should contain the memory
         assert "女朋友喜欢日料" in result or "girlfriend" in result.lower()
+
+    def test_run_conversation_injects_memory_context_into_api_messages(
+        self, temp_hermes_home, personal_assistant_provider, fake_env
+    ):
+        """AIAgent.run_conversation injects <memory-context> into API messages copy.
+
+        Per spec Section 6 Layer C: run_conversation injects memory-context
+        into API messages. The injection is ephemeral (api_messages copy only),
+        original messages list is never mutated.
+        """
+        import copy
+        from unittest.mock import MagicMock, patch
+
+        # Mock fire module and openai module which are imported at module level
+        import sys
+        sys.modules['fire'] = MagicMock()
+        # Mock openai module to avoid real API calls
+        mock_openai_module = MagicMock()
+        mock_openai_module.OpenAI.return_value = MagicMock()
+        sys.modules['openai'] = mock_openai_module
+
+        from run_agent import AIAgent
+
+        # Create AIAgent with skip_memory=True to prevent automatic plugin loading
+        # then manually inject our test provider
+        with patch("run_agent.OpenAI"):
+            agent = AIAgent(
+                session_id="test_injection_session",
+                platform="test",
+                user_id="test_user",
+                user_name="TestUser",
+                model="anthropic/claude-sonnet-4.6",
+                quiet_mode=True,
+                skip_context_files=True,
+                skip_memory=True,
+            )
+
+        # Now manually set up memory manager with our test provider
+        from agent.memory_manager import MemoryManager
+
+        agent._memory_manager = MemoryManager()
+        agent._memory_manager.add_provider(personal_assistant_provider)
+        agent._memory_manager.initialize_all(
+            session_id="test_injection_session",
+            platform="test",
+            hermes_home=str(temp_hermes_home),
+            user_id="test_user",
+            user_name="TestUser",
+            agent_context="primary",
+        )
+
+        # Track which api_messages were passed to chat.completions.create
+        captured_api_messages_list = []
+
+        def mock_chatCompletionsCreate(*args, **kwargs):
+            # Capture a deep copy of messages sent to API
+            if "messages" in kwargs:
+                captured_api_messages_list.append(copy.deepcopy(kwargs["messages"]))
+            # Return a fake response
+            return {
+                "choices": [
+                    {
+                        "message": {"content": "好的，我记住了。"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"input_tokens": 100, "output_tokens": 50},
+            }
+
+        # Mock the completion client
+        mock_client = MagicMock()
+        mock_client.chat = MagicMock()
+        mock_client.chat.completions = MagicMock()
+        mock_client.chat.completions.create = mock_chatCompletionsCreate
+
+        # Patch _create_request_openai_client to return our mock client
+        with patch.object(agent, '_create_request_openai_client', return_value=mock_client):
+            result = agent.run_conversation(
+                user_message="跟吃饭有关的偏好是什么？",
+                system_message="你是一个有帮助的助手。",
+            )
+
+        # Verify we captured at least one API call
+        assert len(captured_api_messages_list) >= 1, (
+            "Expected at least one API call to be made"
+        )
+
+        # Find the API call where user message has memory-context injection
+        # The injection only happens on the current turn user message (idx == current_turn_user_idx)
+        found_injection = False
+        for api_messages in captured_api_messages_list:
+            for msg in api_messages:
+                if msg.get("role") == "user":
+                    content = msg.get("content", "")
+                    if "<memory-context>" in content:
+                        found_injection = True
+                        # Verify the memory content is present
+                        assert (
+                            "女朋友喜欢日料" in content
+                            or "girlfriend" in content.lower()
+                            or "日料" in content
+                        ), f"Expected girlfriend food preference in memory context, got: {content[:200]}"
+                        break
+            if found_injection:
+                break
+
+        assert found_injection, (
+            f"<memory-context> not found in any user message in API calls. "
+            f"Captured messages: {[str(m)[:100] for m in captured_api_messages_list]}"
+        )
+
+        # Verify the injection is ephemeral - original messages list should NOT have memory-context
+        # (this is implicit since we use api_messages copy, but let's verify the result structure)
+        assert "messages" in result or "final_response" in result, (
+            "run_conversation should return a dict with messages or final_response"
+        )
 
 
 # =============================================================================
@@ -344,17 +462,31 @@ class TestSemanticDegradation:
 class TestGenericQueryRejection:
     """Verify generic/non-memory queries do not trigger injection."""
 
-    def test_weather_query_behavior(self, personal_assistant_provider):
-        """'今天天气怎么样' may return results with fake embeddings (known limitation)."""
-        result = personal_assistant_provider.prefetch("今天天气怎么样", session_id="test")
-        # With fake embeddings, may return results. Just verify it doesn't error.
-        assert result is not None
+    def test_weather_query_does_not_return_personal_memories(self, personal_assistant_provider):
+        """'今天天气怎么样' should not return personal memories about girlfriend/Emma.
 
-    def test_help_query_without_memory_intent_blocked(self, personal_assistant_provider):
-        """Generic '你能帮我吗？' does not trigger memory injection."""
+        Note: With fake embeddings, may return some results due to hash collision.
+        But it should NOT return specific personal memories about girlfriend or Emma.
+        """
+        result = personal_assistant_provider.prefetch("今天天气怎么样", session_id="test")
+        # With fake embeddings, may return results. But should NOT contain
+        # specific personal memories about girlfriend or Emma
+        if result:
+            assert "女朋友喜欢日料" not in result
+            assert "Emma 在做后端开发" not in result
+
+    def test_help_query_without_memory_intent_does_not_return_personal_memories(
+        self, personal_assistant_provider
+    ):
+        """Generic '你能帮我吗？' should not return personal memories.
+
+        Note: With fake embeddings, may return results. But should not return
+        specific personal memories.
+        """
         result = personal_assistant_provider.prefetch("你能帮我吗？", session_id="test")
-        # With fake embeddings may return results, but verify no error
-        assert result is not None
+        if result:
+            assert "女朋友喜欢日料" not in result
+            assert "Emma 在做后端开发" not in result
 
     def test_help_query_with_memory_intent_injects(self, personal_assistant_provider):
         """'帮我查一下女朋友喜欢什么' triggers memory injection."""

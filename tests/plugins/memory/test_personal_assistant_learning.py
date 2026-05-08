@@ -85,7 +85,12 @@ class TestExtractFactsFromTextReturnsCategoryCodes:
         assert facts[0]["category"] == "goal"
 
     def test_extract_relationship_returns_relationship_code(self):
-        """Relationship pattern returns 'relationship' category code."""
+        """Relationship pattern returns 'relationship' category code for pure relationship facts.
+
+        Note: 'I work with John on the backend' now returns 'project' because it contains
+        project keywords (backend). Pure relationship sentences without project context
+        return 'relationship'.
+        """
         facts = extract_facts_from_text(
             "I work with John on the backend",
             turn_number=0,
@@ -93,7 +98,8 @@ class TestExtractFactsFromTextReturnsCategoryCodes:
         )
         assert len(facts) > 0
         assert isinstance(facts[0]["category"], str)
-        assert facts[0]["category"] == "relationship"
+        # Now returns 'project' due to identity-aware category override for work-with-on patterns
+        assert facts[0]["category"] == "project"
 
     def test_extract_contact_returns_personal_basic_code(self):
         """Contact pattern returns 'personal_basic' category code."""

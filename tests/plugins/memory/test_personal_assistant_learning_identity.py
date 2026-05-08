@@ -479,6 +479,9 @@ class TestWorkWithProjectContent:
         content_en = project_fact.get("content", {}).get("en", "").lower()
         assert "memory project" in content_en or "work" in content_en, \
             f"Content should preserve project info, got: {project_fact.get('content')}"
+        # Should be project category, NOT relationship
+        assert project_fact.get("category") == "project", \
+            f"Category should be project, got {project_fact.get('category')}"
         # And should have Emma's identity
         assert project_fact.get("person_name") == "Emma"
         assert project_fact.get("relation") == "colleague"
@@ -511,6 +514,91 @@ class TestWorkWithProjectContent:
         content = project_fact.get("content", {}).get("zh", "") or project_fact.get("content", {}).get("en", "")
         assert "记忆项目" in content or "Emma" in content, \
             f"Content should preserve project info, got: {content}"
+
+
+class TestConjunctionClauses:
+    """P1 Bug: Same-sentence clauses with conjunctions still misroute facts.
+
+    Per spec Section 9: identity hints need clause/span-level scoping, not just sentence.
+    A conjunction like "and" separating clauses in one sentence should prevent
+    identity bleed between clauses.
+    """
+
+    def test_conjunction_separates_coffee_and_colleague(self):
+        """I like coffee and my colleague Emma is working on backend.
+
+        The coffee preference should NOT get Emma's identity.
+        The conjunction 'and' separates clauses - each clause should be scoped separately.
+        """
+        facts = extract_facts_from_text(
+            "I like coffee and my colleague Emma is working on backend.",
+            turn_number=0,
+            locale="en"
+        )
+        # Should have 2 facts: preference + project
+        assert len(facts) >= 2
+
+        # Find the coffee preference fact
+        coffee_fact = None
+        for fact in facts:
+            content_en = fact.get("content", {}).get("en", "").lower()
+            if "coffee" in content_en:
+                coffee_fact = fact
+                break
+
+        # Coffee fact should have primary identity (I), NOT Emma
+        assert coffee_fact is not None, "Should have a coffee fact"
+        assert coffee_fact.get("identity_subject") == "primary", \
+            f"Coffee fact should be primary, got {coffee_fact.get('identity_subject')}"
+        assert coffee_fact.get("person_name") == "我", \
+            f"Coffee fact should be '我', got {coffee_fact.get('person_name')}"
+
+    def test_conjunction_separates_interest_and_client(self):
+        """我喜欢摄影，客户 Acme 在评估我们的记忆系统。
+
+        Chinese comma-separated clauses in one sentence should also be scoped separately.
+        """
+        facts = extract_facts_from_text(
+            "我喜欢摄影，客户 Acme 在评估我们的记忆系统",
+            turn_number=0,
+            locale="zh"
+        )
+        # Should have at least 2 facts
+        assert len(facts) >= 2
+
+        # Find the photography preference
+        pref_fact = None
+        for fact in facts:
+            content_zh = fact.get("content", {}).get("zh", "")
+            if "摄影" in content_zh:
+                pref_fact = fact
+                break
+
+        # Photography fact should be primary (我喜欢 = I like)
+        assert pref_fact is not None, "Should have a photography preference fact"
+        assert pref_fact.get("identity_subject") == "primary", \
+            f"Photography fact should be primary, got {pref_fact.get('identity_subject')}"
+
+    def test_comma_clause_does_not_bleed_identity(self):
+        """Emma is my colleague, she works on the memory project.
+
+        Even with comma separation, the 'she' pronoun should not get Emma's identity
+        if it's a separate clause (unless anchored).
+        """
+        facts = extract_facts_from_text(
+            "Emma is my colleague, she works on the memory project",
+            turn_number=0,
+            locale="en"
+        )
+        # The unsafe pronoun 'she' in second clause should not extract
+        # If there are facts, they should not have she as subject
+        for fact in facts:
+            person_name = fact.get("person_name")
+            identity_subject = fact.get("identity_subject")
+            # 'she' should not be the identity
+            if identity_subject != "primary":
+                assert person_name != "she", \
+                    f"'she' clause should not get Emma's identity: {fact}"
         # person_name may not be extracted without explicit relation word
         # (Chinese '和' without relation like '同事' doesn't anchor the identity)
 

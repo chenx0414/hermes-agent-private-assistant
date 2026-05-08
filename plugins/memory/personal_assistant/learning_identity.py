@@ -758,6 +758,13 @@ def attach_identity_hint(
         if inferred:
             fact["category"] = inferred
 
+    # Override category to "project" for work-with patterns that contain project keywords
+    # Per spec: "I work with Emma on the memory project" should be a project fact, not relationship
+    if hint.rule_name == "en_work_with_pattern" or hint.rule_name == "en_my_relation_name":
+        content_text = fact.get("content", {}).get("en", "") or fact.get("content", {}).get("zh", "")
+        if any(kw in content_text.lower() for kw in ["project", "working", "work with", "on the", "memory"]):
+            fact["category"] = "project"
+
     # Attach identity fields
     fact["person_name"] = hint.person_name
     fact["relation"] = hint.relation

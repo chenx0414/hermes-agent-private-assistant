@@ -266,16 +266,39 @@ def extract_facts_from_text(
         return []
 
     # Split into sentences for proper scoping
+    # Also split by conjunctions (and, but, Chinese comma ，) to separate clauses
     if locale == "zh":
+        # Split by sentence-ending punctuation
         sentences = re.split(r'([。！？])', text_stripped)
-        sentence_list = []
+        clause_list = []
         for i in range(0, len(sentences) - 1, 2):
             if sentences[i].strip():
-                sentence_list.append(sentences[i] + sentences[i + 1])
+                clause = sentences[i] + sentences[i + 1]
+                # Split by Chinese comma within the clause
+                sub_clauses = re.split(r'，\s*', clause)
+                clause_list.extend([s.strip() for s in sub_clauses if s.strip()])
         if sentences[-1].strip():
-            sentence_list.append(sentences[-1])
+            # Handle text without sentence-ending punctuation - split by comma
+            final_text = sentences[-1].strip()
+            if final_text and '，' in final_text:
+                sub_clauses = re.split(r'，\s*', final_text)
+                clause_list.extend([s.strip() for s in sub_clauses if s.strip()])
+            else:
+                clause_list.append(final_text)
+        sentence_list = clause_list
     else:
-        sentence_list = re.split(r'(?<=[.!?])\s+', text_stripped)
+        # Split by sentence-ending punctuation first
+        sentences = re.split(r'(?<=[.!?])\s+', text_stripped)
+        clause_list = []
+        for sentence in sentences:
+            sentence = sentence.strip()
+            if not sentence:
+                continue
+            # Split by conjunction: "and", "but" (case insensitive)
+            # Use regex to split but keep the delimiter as part of the next clause
+            sub_clauses = re.split(r'\s+(?:and|but)\s+', sentence, flags=re.I)
+            clause_list.extend([s.strip() for s in sub_clauses if s.strip()])
+        sentence_list = clause_list
 
     # Process each sentence and combine
     all_facts = []

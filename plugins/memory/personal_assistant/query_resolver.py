@@ -226,7 +226,7 @@ class MemoryQueryResolver:
                 elif alias_res.status == "group":
                     # Multiple persons matched (e.g., "同事")
                     nonlocal subject_person_ids
-                    subject_person_ids = alias_res.person_ids
+                    subject_person_ids = list(alias_res.person_ids)
                     reasons.append(f"alias '{ref}' resolved to group ({len(alias_res.person_ids)} persons)")
                     return None
                 # alias_res.status == "not_found": fall through to legacy lookup

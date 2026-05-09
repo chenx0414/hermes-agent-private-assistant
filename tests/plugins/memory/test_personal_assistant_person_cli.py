@@ -230,7 +230,7 @@ class TestCLIRegisterPersonSubcommands:
         assert args.relation == "colleague"
         assert args.query == "Emma"
         assert args.include_aliases is True
-        assert args.limit == "20"
+        assert args.limit == 20
         assert args.locale == "zh"
 
     def test_register_cli_person_show_arguments(self, cli_module):

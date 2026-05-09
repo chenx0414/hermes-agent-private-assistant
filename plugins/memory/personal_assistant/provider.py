@@ -1698,7 +1698,7 @@ class PersonalAssistantProvider(MemoryProvider):
         resolution_status = alias_resolution.status
 
         if resolution_status == "ambiguous":
-            # Return clarification without creating
+            # Return clarification without creating - MUST happen before any writes
             candidates = []
             for cand in alias_resolution.candidates:
                 cand_person = self._person_repo.get_by_id(cand.person_id)
@@ -1721,6 +1721,29 @@ class PersonalAssistantProvider(MemoryProvider):
             person_is_new = False
 
         if person is None:
+            # Creating new person - check singleton relation conflict FIRST (Bug 6)
+            from .alias_resolver import RELATION_CARDINALITY
+            if RELATION_CARDINALITY.get(relation_type) == "singleton":
+                # Check if there's already a person with this singleton relation
+                existing_rel_memories = self._stream_repo.get_current_memories(
+                    owner_user_id=owner_user_id,
+                    subject_person_id=primary_person["id"],
+                    category_code="relationship",
+                )
+                for rel_mem in existing_rel_memories:
+                    vj = self._parse_value_json(rel_mem.get("value_json"))
+                    existing_type = vj.get("relation_type") if vj else None
+                    if existing_type == relation_type:
+                        # Find the existing person
+                        existing_person = self._person_repo.get_by_id(rel_mem.get("related_person_id"))
+                        existing_name = existing_person["display_name"] if existing_person else "someone"
+                        return json.dumps({
+                            "success": False,
+                            "error": "singleton_relation_conflict",
+                            "message": f"{relation_type} already assigned to {existing_name}. Use a future relation update command to change it.",
+                        })
+
+        if person is None:
             # Create new person
             person = self._person_repo.create(
                 owner_user_id=owner_user_id,
@@ -1739,6 +1762,54 @@ class PersonalAssistantProvider(MemoryProvider):
                 source_type="system",
             )
 
+        # Check for relationship conflict BEFORE any writes (Bug 5)
+        # Check if this person already has a different relation type
+        existing_rel_memories = self._stream_repo.get_current_memories(
+            owner_user_id=owner_user_id,
+            subject_person_id=primary_person["id"],
+            category_code="relationship",
+        )
+        for rel_mem in existing_rel_memories:
+            if rel_mem.get("related_person_id") == person["id"]:
+                vj = self._parse_value_json(rel_mem.get("value_json"))
+                existing_type = vj.get("relation_type") if vj else None
+                if existing_type and existing_type != relation_type:
+                    return json.dumps({
+                        "success": False,
+                        "error": "relationship_conflict",
+                        "message": f"{name} already has relation_type={existing_type}. Use a future relation update command to change it.",
+                    })
+
+        # Dry run: return planned operations without writing
+        if dry_run:
+            return json.dumps({
+                "success": True,
+                "action": "person_add",
+                "dry_run": True,
+                "person": {
+                    "id": str(person["id"]),
+                    "display_name": person["display_name"],
+                    "is_primary": person.get("is_primary", False),
+                    "is_new": person_is_new,
+                },
+                "relation": {
+                    "relation_type": relation_type,
+                    "relation_alias": relation,
+                    "relationship_stream_id": None,  # Would be created
+                    "is_new": True,
+                },
+                "aliases": [],
+                "warnings": [],
+                "planned_operations": [
+                    op for op in [
+                        f"create_or_reuse_person: {name}",
+                        f"ensure_relationship: {relation_type}",
+                        f"ensure_aliases: {aliases}" if aliases else None,
+                        f"ensure_basic_memory: {note[:50]}..." if note else None,
+                    ] if op is not None
+                ],
+            })
+
         # Add explicit aliases
         added_aliases = []
         for alias_text in aliases:
@@ -1753,12 +1824,24 @@ class PersonalAssistantProvider(MemoryProvider):
             except Exception:
                 pass  # Ignore duplicate alias errors
 
-        # Ensure relationship memory exists
+        # Ensure relationship memory exists (Bug 4 fix: create if missing for existing person)
         relationship_stream_id = None
         relationship_is_new = False
 
-        if person_is_new:
-            # Create relationship memory for new person
+        # First check if relationship already exists
+        rel_streams = self._stream_repo.get_current_memories(
+            owner_user_id=owner_user_id,
+            subject_person_id=primary_person["id"],
+            category_code="relationship",
+        )
+        for rel_stream in rel_streams:
+            if rel_stream.get("related_person_id") == person["id"]:
+                relationship_stream_id = str(rel_stream.get("stream_id"))
+                break
+        relationship_is_new = relationship_stream_id is None
+
+        if relationship_is_new:
+            # Create relationship memory (for both new and existing persons without relationship)
             rel_stream = self._ensure_relationship_memory(
                 owner_user_id=owner_user_id,
                 primary_person_id=primary_person["id"],
@@ -1768,19 +1851,6 @@ class PersonalAssistantProvider(MemoryProvider):
             )
             if rel_stream:
                 relationship_stream_id = str(rel_stream["id"])
-            relationship_is_new = True
-        else:
-            # Check if relationship already exists
-            rel_streams = self._stream_repo.get_current_memories(
-                owner_user_id=owner_user_id,
-                subject_person_id=primary_person["id"],
-                category_code="relationship",
-            )
-            for rel_stream in rel_streams:
-                if rel_stream.get("related_person_id") == person["id"]:
-                    relationship_stream_id = str(rel_stream.get("stream_id"))
-                    break
-            relationship_is_new = relationship_stream_id is None
 
         # Create basic memory if note provided
         basic_memory = None
@@ -1800,24 +1870,6 @@ class PersonalAssistantProvider(MemoryProvider):
                 "alias": pa["alias"],
                 "alias_type": pa["alias_type"],
             })
-
-        # Check for relationship conflict (same person, different relation)
-        if relationship_stream_id and not relationship_is_new:
-            existing_rel_memories = self._stream_repo.get_current_memories(
-                owner_user_id=owner_user_id,
-                subject_person_id=primary_person["id"],
-                category_code="relationship",
-            )
-            for rel_mem in existing_rel_memories:
-                if rel_mem.get("related_person_id") == person["id"]:
-                    vj = self._parse_value_json(rel_mem.get("value_json"))
-                    existing_type = vj.get("relation_type") if vj else None
-                    if existing_type and existing_type != relation_type:
-                        return json.dumps({
-                            "success": False,
-                            "error": "relationship_conflict",
-                            "message": f"{name} already has relation_type={existing_type}. Use a future relation update command to change it.",
-                        })
 
         result = {
             "success": True,

@@ -20,9 +20,13 @@ def register_cli(subparsers) -> None:
         subparsers: The 'personal_assistant' subparser from hermes CLI.
     """
     # Create subparsers with proper dest to capture the subcommand name
-    # subparsers here is the result of add_subparsers() on the parent parser
-    # We add our commands directly to it
-    sub = subparsers
+    # subparsers may be an ArgumentParser (from hermes_cli/main.py plugin registration)
+    # or a _SubParsersAction (from nested subparsers). Handle both cases.
+    if hasattr(subparsers, 'add_subparsers'):
+        sub = subparsers.add_subparsers(dest="personal_assistant_command", help="Memory actions")
+    else:
+        # Already a subparsers action
+        sub = subparsers
 
     # hermes personal_assistant list
     list_cmd = sub.add_parser("list", help="List all memories")
@@ -83,7 +87,7 @@ def register_cli(subparsers) -> None:
     person_list.add_argument("--relation", help="Filter by relation type")
     person_list.add_argument("--query", "-q", help="Search query")
     person_list.add_argument("--include-aliases", action="store_true", help="Include alias information")
-    person_list.add_argument("--limit", default="50", help="Max results")
+    person_list.add_argument("--limit", type=int, default=50, help="Max results")
     person_list.add_argument("--locale", "-l", default="en", help="Language (en/zh)")
     person_list.add_argument("--json", action="store_true", help="Output raw JSON")
 
@@ -413,6 +417,8 @@ def _handle_person_add(provider, args) -> None:
         call_args["aliases"] = aliases
     if note:
         call_args["note"] = note
+    if dry_run:
+        call_args["dry_run"] = True
 
     result = provider.handle_tool_call("personal_assistant", call_args)
     data = json.loads(result)

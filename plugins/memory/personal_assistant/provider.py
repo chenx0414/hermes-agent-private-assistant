@@ -1746,9 +1746,25 @@ class PersonalAssistantProvider(MemoryProvider):
         # DRY RUN: return planned operations BEFORE any writes (Bug 3 fix)
         if dry_run:
             will_create_person = person is None
-            will_create_relationship = True  # Always create if not dry_run
             will_create_aliases = will_create_person or len(aliases) > 0
             will_create_basic_memory = note is not None
+
+            # Check if this specific relationship already exists for this person
+            relationship_exists_for_type = False
+            if person is not None:
+                rel_streams = self._stream_repo.get_current_memories(
+                    owner_user_id=owner_user_id,
+                    subject_person_id=primary_person["id"],
+                    category_code="relationship",
+                )
+                for rel_stream in rel_streams:
+                    if rel_stream.get("related_person_id") == person["id"]:
+                        vj = self._parse_value_json(rel_stream.get("value_json"))
+                        existing_type = vj.get("relation_type") if vj else None
+                        if existing_type == relation_type:
+                            relationship_exists_for_type = True
+                            break
+            will_create_relationship = not relationship_exists_for_type
 
             planned_operations = [
                 op for op in [
@@ -1774,7 +1790,7 @@ class PersonalAssistantProvider(MemoryProvider):
                     "relation_type": relation_type,
                     "relation_alias": relation,
                     "relationship_stream_id": None,
-                    "is_new": True,
+                    "is_new": will_create_relationship,
                 },
                 "aliases": [],
                 "warnings": [],

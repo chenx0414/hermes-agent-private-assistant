@@ -1743,6 +1743,63 @@ class PersonalAssistantProvider(MemoryProvider):
                             "message": f"{relation_type} already assigned to {existing_name}. Use a future relation update command to change it.",
                         })
 
+        # DRY RUN: return planned operations BEFORE any writes (Bug 3 fix)
+        if dry_run:
+            will_create_person = person is None
+            will_create_relationship = True  # Always create if not dry_run
+            will_create_aliases = will_create_person or len(aliases) > 0
+            will_create_basic_memory = note is not None
+
+            planned_operations = [
+                op for op in [
+                    f"create_person: {name}" if will_create_person else f"reuse_person: {name}",
+                    f"ensure_relationship: {relation_type}",
+                    f"create_default_aliases" if will_create_person else None,
+                    f"add_aliases: {aliases}" if aliases else None,
+                    f"create_basic_memory: {note[:50]}..." if note else None,
+                ] if op is not None
+            ]
+
+            return json.dumps({
+                "success": True,
+                "action": "person_add",
+                "dry_run": True,
+                "person": {
+                    "id": str(person["id"]) if person else None,
+                    "display_name": name,
+                    "is_primary": False,
+                    "is_new": will_create_person,
+                },
+                "relation": {
+                    "relation_type": relation_type,
+                    "relation_alias": relation,
+                    "relationship_stream_id": None,
+                    "is_new": True,
+                },
+                "aliases": [],
+                "warnings": [],
+                "planned_operations": planned_operations,
+            })
+
+        # Check for relationship conflict BEFORE any writes (Bug 5)
+        # Check if this existing person already has a different relation type
+        if person is not None:
+            existing_rel_memories = self._stream_repo.get_current_memories(
+                owner_user_id=owner_user_id,
+                subject_person_id=primary_person["id"],
+                category_code="relationship",
+            )
+            for rel_mem in existing_rel_memories:
+                if rel_mem.get("related_person_id") == person["id"]:
+                    vj = self._parse_value_json(rel_mem.get("value_json"))
+                    existing_type = vj.get("relation_type") if vj else None
+                    if existing_type and existing_type != relation_type:
+                        return json.dumps({
+                            "success": False,
+                            "error": "relationship_conflict",
+                            "message": f"{name} already has relation_type={existing_type}. Use a future relation update command to change it.",
+                        })
+
         if person is None:
             # Create new person
             person = self._person_repo.create(
@@ -1761,54 +1818,6 @@ class PersonalAssistantProvider(MemoryProvider):
                 relation_alias=relation,
                 source_type="system",
             )
-
-        # Check for relationship conflict BEFORE any writes (Bug 5)
-        # Check if this person already has a different relation type
-        existing_rel_memories = self._stream_repo.get_current_memories(
-            owner_user_id=owner_user_id,
-            subject_person_id=primary_person["id"],
-            category_code="relationship",
-        )
-        for rel_mem in existing_rel_memories:
-            if rel_mem.get("related_person_id") == person["id"]:
-                vj = self._parse_value_json(rel_mem.get("value_json"))
-                existing_type = vj.get("relation_type") if vj else None
-                if existing_type and existing_type != relation_type:
-                    return json.dumps({
-                        "success": False,
-                        "error": "relationship_conflict",
-                        "message": f"{name} already has relation_type={existing_type}. Use a future relation update command to change it.",
-                    })
-
-        # Dry run: return planned operations without writing
-        if dry_run:
-            return json.dumps({
-                "success": True,
-                "action": "person_add",
-                "dry_run": True,
-                "person": {
-                    "id": str(person["id"]),
-                    "display_name": person["display_name"],
-                    "is_primary": person.get("is_primary", False),
-                    "is_new": person_is_new,
-                },
-                "relation": {
-                    "relation_type": relation_type,
-                    "relation_alias": relation,
-                    "relationship_stream_id": None,  # Would be created
-                    "is_new": True,
-                },
-                "aliases": [],
-                "warnings": [],
-                "planned_operations": [
-                    op for op in [
-                        f"create_or_reuse_person: {name}",
-                        f"ensure_relationship: {relation_type}",
-                        f"ensure_aliases: {aliases}" if aliases else None,
-                        f"ensure_basic_memory: {note[:50]}..." if note else None,
-                    ] if op is not None
-                ],
-            })
 
         # Add explicit aliases
         added_aliases = []

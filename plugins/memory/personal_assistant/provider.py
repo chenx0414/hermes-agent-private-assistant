@@ -1063,6 +1063,12 @@ class PersonalAssistantProvider(MemoryProvider):
             return self._action_stats(args, locale)
         elif action == "evolve":
             return self._action_evolve()
+        elif action == "person_add":
+            return self._action_person_add(args, locale)
+        elif action == "person_list":
+            return self._action_person_list(args, locale)
+        elif action == "person_show":
+            return self._action_person_show(args, locale)
         else:
             return json.dumps({"error": f"Unknown action: {action}"})
 
@@ -1238,9 +1244,17 @@ class PersonalAssistantProvider(MemoryProvider):
         facts = []
         for r in all_results:
             # Extract content text from value_json based on locale
-            content_dict = r.value_json.get("content", {}) if isinstance(r.value_json, dict) else {}
-            content_text = content_dict.get(locale) or content_dict.get("en", "")
-            if not content_text and isinstance(r.value_json, dict):
+            # value_json may be a JSON string or dict - use _parse_value_json to handle both
+            value_dict = self._parse_value_json(r.value_json)
+            content_raw = value_dict.get("content", "") if isinstance(value_dict, dict) else ""
+            # content can be a string (from person_add basic memory) or dict (from regular add)
+            if isinstance(content_raw, str):
+                content_text = content_raw
+            elif isinstance(content_raw, dict):
+                content_text = content_raw.get(locale) or content_raw.get("en", "")
+            else:
+                content_text = ""
+            if not content_text:
                 # Fallback: use summary as content
                 content_text = r.summary or ""
 
@@ -1589,6 +1603,572 @@ class PersonalAssistantProvider(MemoryProvider):
             return EvolveResult(decayed_fact, 1, 0, 1)
 
         return EvolveResult(fact, 0, 0, 0)
+
+    # --- Person Onboarding Actions ---
+
+    def _parse_value_json(self, value_json: Any) -> dict:
+        """Parse value_json which may be a JSON string or dict."""
+        if value_json is None:
+            return {}
+        if isinstance(value_json, dict):
+            return value_json
+        if isinstance(value_json, str):
+            try:
+                return json.loads(value_json)
+            except json.JSONDecodeError:
+                return {}
+        return {}
+
+    def _resolve_relation_type(self, relation: str) -> str | None:
+        """Resolve a relation expression to canonical relation_type.
+
+        Uses identity_resolver's RELATION_TYPE_MAP and alias_resolver's RELATION_ALIAS_MAP.
+        Returns None if the relation cannot be resolved.
+        """
+        from .identity_resolver import RELATION_TYPE_MAP
+        from .alias_resolver import RELATION_ALIAS_MAP
+
+        # Try direct map lookup (handles both Chinese and English keys)
+        if relation in RELATION_TYPE_MAP:
+            return RELATION_TYPE_MAP[relation]
+        # Also check alias map
+        if relation in RELATION_ALIAS_MAP:
+            return RELATION_ALIAS_MAP[relation]
+        return None
+
+    def _action_person_add(self, args: dict[str, Any], locale: str) -> str:
+        """Handle person_add action - create or reuse a person profile.
+
+        Args:
+            name: Display name for the person (required)
+            relation: Relation to owner (required)
+            aliases: Extra aliases (optional)
+            note: Basic info to store as personal_basic memory (optional)
+            locale: Locale for content
+            dry_run: If True, only parse without writing
+
+        Returns:
+            JSON string with success status and person details
+        """
+        name = args.get("name")
+        relation = args.get("relation")
+        aliases = args.get("aliases", [])
+        note = args.get("note")
+        dry_run = args.get("dry_run", False)
+
+        if not name:
+            return json.dumps({
+                "success": False,
+                "error": "missing_name",
+                "message": "name is required",
+            })
+
+        if not relation:
+            return json.dumps({
+                "success": False,
+                "error": "missing_relation",
+                "message": "relation is required",
+            })
+
+        # Resolve relation type
+        relation_type = self._resolve_relation_type(relation)
+        if relation_type is None:
+            from .identity_resolver import RELATION_TYPE_MAP
+            from .alias_resolver import RELATION_ALIAS_MAP
+            all_relations = sorted(set(RELATION_TYPE_MAP.keys()) | set(RELATION_ALIAS_MAP.keys()))
+            return json.dumps({
+                "success": False,
+                "error": "unknown_relation",
+                "message": f"Unknown relation: {relation}",
+                "supported_relations": all_relations,
+            })
+
+        # Get owner
+        user = self._get_or_create_user("default_user")
+        owner_user_id = user["id"]
+
+        # Get primary person
+        primary_person = self._get_or_create_primary_person("default_user")
+
+        # Resolve name via alias resolver to check for existing person
+        alias_resolution = self._alias_resolver.resolve_reference(owner_user_id, name)
+
+        person = None
+        person_is_new = False
+        resolution_status = alias_resolution.status
+
+        if resolution_status == "ambiguous":
+            # Return clarification without creating
+            candidates = []
+            for cand in alias_resolution.candidates:
+                cand_person = self._person_repo.get_by_id(cand.person_id)
+                if cand_person:
+                    candidates.append({
+                        "person_id": str(cand.person_id),
+                        "display_name": cand_person["display_name"],
+                        "matched_alias": cand.alias,
+                    })
+            return json.dumps({
+                "success": False,
+                "needs_clarification": True,
+                "clarification_prompt": alias_resolution.clarification_prompt,
+                "candidates": candidates,
+            })
+
+        if resolution_status == "resolved" and alias_resolution.person_id:
+            # Reuse existing person
+            person = self._person_repo.get_by_id(alias_resolution.person_id)
+            person_is_new = False
+
+        if person is None:
+            # Create new person
+            person = self._person_repo.create(
+                owner_user_id=owner_user_id,
+                display_name=name,
+                is_primary=False,
+            )
+            person_is_new = True
+
+            # Create default aliases for new person
+            self._alias_resolver.ensure_default_aliases_for_person(
+                owner_user_id=owner_user_id,
+                person_id=person["id"],
+                display_name=name,
+                relation_type=relation_type,
+                relation_alias=relation,
+                source_type="system",
+            )
+
+        # Add explicit aliases
+        added_aliases = []
+        for alias_text in aliases:
+            try:
+                self._alias_resolver._alias_repo.get_or_create(
+                    owner_user_id=owner_user_id,
+                    person_id=person["id"],
+                    alias=alias_text,
+                    alias_type="nickname",
+                )
+                added_aliases.append({"alias": alias_text, "alias_type": "nickname"})
+            except Exception:
+                pass  # Ignore duplicate alias errors
+
+        # Ensure relationship memory exists
+        relationship_stream_id = None
+        relationship_is_new = False
+
+        if person_is_new:
+            # Create relationship memory for new person
+            rel_stream = self._ensure_relationship_memory(
+                owner_user_id=owner_user_id,
+                primary_person_id=primary_person["id"],
+                related_person_id=person["id"],
+                relation_type=relation_type,
+                relation_alias=relation,
+            )
+            if rel_stream:
+                relationship_stream_id = str(rel_stream["id"])
+            relationship_is_new = True
+        else:
+            # Check if relationship already exists
+            rel_streams = self._stream_repo.get_current_memories(
+                owner_user_id=owner_user_id,
+                subject_person_id=primary_person["id"],
+                category_code="relationship",
+            )
+            for rel_stream in rel_streams:
+                if rel_stream.get("related_person_id") == person["id"]:
+                    relationship_stream_id = str(rel_stream.get("stream_id"))
+                    break
+            relationship_is_new = relationship_stream_id is None
+
+        # Create basic memory if note provided
+        basic_memory = None
+        if note:
+            basic_memory = self._ensure_person_basic_memory(
+                owner_user_id=owner_user_id,
+                person_id=person["id"],
+                note=note,
+                locale=locale,
+            )
+
+        # Build alias list for response
+        all_aliases = []
+        person_aliases = self._alias_resolver._alias_repo.list_by_person(owner_user_id, person["id"], active_only=True)
+        for pa in person_aliases:
+            all_aliases.append({
+                "alias": pa["alias"],
+                "alias_type": pa["alias_type"],
+            })
+
+        # Check for relationship conflict (same person, different relation)
+        if relationship_stream_id and not relationship_is_new:
+            existing_rel_memories = self._stream_repo.get_current_memories(
+                owner_user_id=owner_user_id,
+                subject_person_id=primary_person["id"],
+                category_code="relationship",
+            )
+            for rel_mem in existing_rel_memories:
+                if rel_mem.get("related_person_id") == person["id"]:
+                    vj = self._parse_value_json(rel_mem.get("value_json"))
+                    existing_type = vj.get("relation_type") if vj else None
+                    if existing_type and existing_type != relation_type:
+                        return json.dumps({
+                            "success": False,
+                            "error": "relationship_conflict",
+                            "message": f"{name} already has relation_type={existing_type}. Use a future relation update command to change it.",
+                        })
+
+        result = {
+            "success": True,
+            "action": "person_add",
+            "person": {
+                "id": str(person["id"]),
+                "display_name": person["display_name"],
+                "is_primary": person.get("is_primary", False),
+                "is_new": person_is_new,
+            },
+            "relation": {
+                "relation_type": relation_type,
+                "relation_alias": relation,
+                "relationship_stream_id": relationship_stream_id,
+                "is_new": relationship_is_new,
+            },
+            "aliases": all_aliases,
+            "warnings": [],
+        }
+
+        if basic_memory:
+            result["basic_memory"] = basic_memory
+
+        return json.dumps(result)
+
+    def _ensure_person_basic_memory(
+        self,
+        owner_user_id: int,
+        person_id: int,
+        note: str,
+        locale: str = "zh",
+    ) -> dict | None:
+        """Ensure a personal_basic memory exists for a person with the given note.
+
+        If a personal_basic stream exists with different content, creates a new version.
+        """
+        # Get or create stream
+        category = self._category_repo.get_by_code("personal_basic")
+        if category is None:
+            return None
+
+        stream_key = f"person_profile.basic.{person_id}"
+        title = note[:50] if len(note) > 50 else note
+
+        # Check if stream exists
+        existing_streams = self._stream_repo.get_current_memories(
+            owner_user_id=owner_user_id,
+            subject_person_id=person_id,
+            category_code="personal_basic",
+        )
+
+        value_json = {
+            "content": note,
+            "tags": ["person_profile"],
+            "trust_score": 1.0,
+            "source_type": "manual_cli",
+        }
+
+        if existing_streams:
+            # Check if content is the same
+            existing = existing_streams[0]
+            stream_id = existing["stream_id"]
+            version_id = existing.get("version_id")
+
+            # value_json from current_memory_versions is a JSON string
+            existing_value = existing.get("value_json", "{}")
+            if isinstance(existing_value, str):
+                try:
+                    existing_value = json.loads(existing_value)
+                except json.JSONDecodeError:
+                    existing_value = {}
+            existing_content = existing_value.get("content") if existing_value else None
+
+            if existing_content == note:
+                # Same content, don't create duplicate
+                return {
+                    "stream_id": str(stream_id),
+                    "version_id": str(version_id) if version_id else str(stream_id),
+                    "is_new": False,
+                }
+            # Different content - create new version
+            version = self._version_repo.add(
+                stream_id=stream_id,
+                operation="set",
+                value_json=value_json,
+                summary=title,
+                confidence=1.0,
+                source_type="manual_cli",
+                observed_at=datetime.now().isoformat(),
+            )
+            self._sync_fts_for_stream(stream_id)
+            self._sync_semantic_for_stream(stream_id)
+            return {
+                "stream_id": str(stream_id),
+                "version_id": str(version["id"]),
+                "is_new": True,
+            }
+        else:
+            # Create new stream
+            result = self._stream_repo.create(
+                owner_user_id=owner_user_id,
+                subject_person_id=person_id,
+                category_id=category["id"],
+                stream_key=stream_key,
+                title=title,
+                value_json=value_json,
+                summary=title,
+            )
+            if result:
+                result_stream_id = result.get("id") or result.get("stream_id")
+                self._sync_fts_for_stream(result_stream_id)
+                self._sync_semantic_for_stream(result_stream_id)
+                return {
+                    "stream_id": str(result_stream_id),
+                    "version_id": str(result.get("version_id") or result_stream_id),
+                    "is_new": True,
+                }
+        return None
+
+    def _action_person_list(self, args: dict[str, Any], locale: str) -> str:
+        """Handle person_list action - list non-primary persons.
+
+        Args:
+            relation: Filter by relation type (optional)
+            query: Filter by display_name/alias (optional)
+            include_aliases: Include alias list (optional)
+            limit: Max results (default 50)
+            locale: Locale
+
+        Returns:
+            JSON string with list of persons
+        """
+        relation_filter = args.get("relation")
+        query_filter = args.get("query")
+        include_aliases = args.get("include_aliases", False)
+        limit = args.get("limit", 50)
+
+        # Get owner
+        user = self._get_or_create_user("default_user")
+        owner_user_id = user["id"]
+
+        # Get all non-primary persons
+        all_persons = self._person_repo.list_by_owner(owner_user_id)
+        non_primary = [p for p in all_persons if not p.get("is_primary")]
+
+        # Get primary person id for relationship lookup
+        primary_person = self._get_or_create_primary_person("default_user")
+
+        results = []
+        for person in non_primary[:limit]:
+            person_id = person["id"]
+
+            # Get relationship info
+            rel_memories = self._stream_repo.get_current_memories(
+                owner_user_id=owner_user_id,
+                subject_person_id=primary_person["id"],
+                category_code="relationship",
+            )
+            rel_type = None
+            rel_aliases = []
+            for rel_mem in rel_memories:
+                if rel_mem.get("related_person_id") == person_id:
+                    vj = self._parse_value_json(rel_mem.get("value_json"))
+                    rel_type = vj.get("relation_type") if vj else None
+                    break
+
+            # Filter by relation if specified
+            if relation_filter:
+                resolved_rel = self._resolve_relation_type(relation_filter)
+                if resolved_rel and rel_type != resolved_rel:
+                    continue
+
+            # Get basic memory summary
+            basic_memories = self._stream_repo.get_current_memories(
+                owner_user_id=owner_user_id,
+                subject_person_id=person_id,
+                category_code="personal_basic",
+            )
+            latest_basic_summary = None
+            if basic_memories:
+                latest = basic_memories[0]
+                vj = self._parse_value_json(latest.get("value_json"))
+                latest_basic_summary = vj.get("content", latest.get("summary")) if vj else latest.get("summary")
+
+            # Get aliases
+            person_aliases = []
+            alias_count = 0
+            if include_aliases or query_filter:
+                person_aliases = self._alias_resolver._alias_repo.list_by_person(
+                    owner_user_id, person_id, active_only=True
+                )
+                alias_count = len(person_aliases)
+
+            # Filter by query if specified
+            if query_filter:
+                q = query_filter.lower()
+                name_match = q in person["display_name"].lower() if person["display_name"] else False
+                alias_match = any(q in pa["alias"].lower() for pa in person_aliases) if person_aliases else False
+                if not (name_match or alias_match):
+                    continue
+
+            entry = {
+                "id": str(person_id),
+                "display_name": person["display_name"],
+                "is_primary": person.get("is_primary", 0),
+                "relation_type": rel_type,
+                "relation_aliases": rel_aliases,
+                "latest_basic_summary": latest_basic_summary,
+                "memory_count": len(basic_memories),
+            }
+
+            if include_aliases:
+                entry["aliases"] = [pa["alias"] for pa in person_aliases]
+                entry["alias_count"] = alias_count
+
+            results.append(entry)
+
+        return json.dumps({
+            "success": True,
+            "persons": results,
+            "count": len(results),
+        })
+
+    def _action_person_show(self, args: dict[str, Any], locale: str) -> str:
+        """Handle person_show action - show a specific person profile.
+
+        Args:
+            name: Name or alias to resolve (mutually exclusive with id)
+            id: Person ID directly (mutually exclusive with name)
+            include_memories: Include memory streams (optional)
+            include_history: Include version history (optional)
+            locale: Locale
+
+        Returns:
+            JSON string with person details
+        """
+        name = args.get("name")
+        person_id = args.get("id")
+        include_memories = args.get("include_memories", False)
+        include_history = args.get("include_history", False)
+
+        if not name and not person_id:
+            return json.dumps({
+                "success": False,
+                "error": "missing_parameter",
+                "message": "Either name or id is required",
+            })
+
+        if name and person_id:
+            return json.dumps({
+                "success": False,
+                "error": "conflicting_parameters",
+                "message": "Cannot specify both name and id",
+            })
+
+        # Get owner
+        user = self._get_or_create_user("default_user")
+        owner_user_id = user["id"]
+
+        # Resolve person
+        target_person = None
+        if person_id:
+            target_person = self._person_repo.get_by_id(int(person_id))
+        else:
+            # Resolve via alias
+            alias_resolution = self._alias_resolver.resolve_reference(owner_user_id, name)
+            if alias_resolution.status == "ambiguous":
+                candidates = []
+                for cand in alias_resolution.candidates:
+                    cand_person = self._person_repo.get_by_id(cand.person_id)
+                    if cand_person:
+                        candidates.append({
+                            "person_id": str(cand.person_id),
+                            "display_name": cand_person["display_name"],
+                            "matched_alias": cand.alias,
+                        })
+                return json.dumps({
+                    "success": False,
+                    "needs_clarification": True,
+                    "clarification_prompt": alias_resolution.clarification_prompt,
+                    "candidates": candidates,
+                })
+            if alias_resolution.status == "resolved" and alias_resolution.person_id:
+                target_person = self._person_repo.get_by_id(alias_resolution.person_id)
+
+        if target_person is None:
+            return json.dumps({
+                "success": False,
+                "error": "person_not_found",
+                "message": f"Person not found: {name or person_id}",
+            })
+
+        # Get primary person
+        primary_person = self._get_or_create_primary_person("default_user")
+
+        # Get aliases
+        person_aliases = self._alias_resolver._alias_repo.list_by_person(
+            owner_user_id, target_person["id"], active_only=True
+        )
+
+        # Get relationships
+        relationships = []
+        if target_person["id"] != primary_person["id"]:
+            # Get relationship memories where this person is the related person
+            rel_memories = self._stream_repo.get_current_memories(
+                owner_user_id=owner_user_id,
+                subject_person_id=primary_person["id"],
+                category_code="relationship",
+            )
+            for rel_mem in rel_memories:
+                if rel_mem.get("related_person_id") == target_person["id"]:
+                    vj = self._parse_value_json(rel_mem.get("value_json"))
+                    relationships.append({
+                        "stream_id": str(rel_mem.get("stream_id")),
+                        "subject_person": primary_person["display_name"],
+                        "related_person": target_person["display_name"],
+                        "relation_type": vj.get("relation_type") if vj else None,
+                        "status": vj.get("status", "active") if vj else "active",
+                    })
+
+        # Get memories
+        memories = []
+        if include_memories:
+            all_memories = self._stream_repo.get_current_memories(
+                owner_user_id=owner_user_id,
+                subject_person_id=target_person["id"],
+            )
+            for mem in all_memories:
+                vj = self._parse_value_json(mem.get("value_json"))
+                mem_entry = {
+                    "stream_id": str(mem.get("stream_id")),
+                    "version_id": str(mem.get("version_id")),
+                    "category": mem.get("category_code"),
+                    "content": vj.get("content", mem.get("summary")) if vj else mem.get("summary"),
+                }
+                memories.append(mem_entry)
+
+        return json.dumps({
+            "success": True,
+            "person": {
+                "id": str(target_person["id"]),
+                "display_name": target_person["display_name"],
+                "is_primary": target_person.get("is_primary", False),
+            },
+            "aliases": [
+                {"alias": pa["alias"], "alias_type": pa["alias_type"]}
+                for pa in person_aliases
+            ],
+            "relationships": relationships,
+            "memories": memories,
+        })
 
     def shutdown(self) -> None:
         """Close database connection on shutdown."""

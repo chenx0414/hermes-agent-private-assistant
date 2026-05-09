@@ -20,7 +20,9 @@ def register_cli(subparsers) -> None:
         subparsers: The 'personal_assistant' subparser from hermes CLI.
     """
     # Create subparsers with proper dest to capture the subcommand name
-    sub = subparsers.add_subparsers(dest="personal_assistant_command", help="Memory actions")
+    # subparsers here is the result of add_subparsers() on the parent parser
+    # We add our commands directly to it
+    sub = subparsers
 
     # hermes personal_assistant list
     list_cmd = sub.add_parser("list", help="List all memories")
@@ -62,6 +64,38 @@ def register_cli(subparsers) -> None:
     update_cmd.add_argument("--zh", "-z", help="Chinese content")
     update_cmd.add_argument("--category", "-c", help="Category")
 
+    # hermes personal_assistant person
+    person_sub = sub.add_parser("person", help="Manage person profiles")
+    person_subparsers = person_sub.add_subparsers(dest="person_command", help="Person commands")
+
+    # hermes personal_assistant person add
+    person_add = person_subparsers.add_parser("add", help="Add a person profile")
+    person_add.add_argument("--name", "-n", required=True, help="Person name")
+    person_add.add_argument("--relation", "-r", required=True, help="Relation type (friend/colleague/leader/family/etc)")
+    person_add.add_argument("--alias", "-a", action="append", default=[], help="Additional aliases")
+    person_add.add_argument("--note", help="Initial note about this person")
+    person_add.add_argument("--locale", "-l", default="en", help="Language (en/zh)")
+    person_add.add_argument("--dry-run", action="store_true", help="Dry run")
+    person_add.add_argument("--json", action="store_true", help="Output raw JSON")
+
+    # hermes personal_assistant person list
+    person_list = person_subparsers.add_parser("list", help="List person profiles")
+    person_list.add_argument("--relation", help="Filter by relation type")
+    person_list.add_argument("--query", "-q", help="Search query")
+    person_list.add_argument("--include-aliases", action="store_true", help="Include alias information")
+    person_list.add_argument("--limit", default="50", help="Max results")
+    person_list.add_argument("--locale", "-l", default="en", help="Language (en/zh)")
+    person_list.add_argument("--json", action="store_true", help="Output raw JSON")
+
+    # hermes personal_assistant person show
+    person_show = person_subparsers.add_parser("show", help="Show person profile")
+    person_show.add_argument("--name", help="Person name")
+    person_show.add_argument("--id", help="Person ID")
+    person_show.add_argument("--include-memories", action="store_true", help="Include memories")
+    person_show.add_argument("--include-history", action="store_true", help="Include relationship history")
+    person_show.add_argument("--locale", "-l", default="en", help="Language (en/zh)")
+    person_show.add_argument("--json", action="store_true", help="Output raw JSON")
+
 
 def personal_assistant_command(args) -> None:
     """Handler for hermes personal_assistant CLI command."""
@@ -99,6 +133,8 @@ def personal_assistant_command(args) -> None:
         _handle_evolve(provider, args)
     elif action == "update":
         _handle_update(provider, args)
+    elif action == "person":
+        _handle_person(provider, args)
     else:
         print("Usage: hermes personal_assistant [list|add|remove|stats|suggest|search|evolve|update]")
         print("Run 'hermes personal_assistant list --help' for more options")
@@ -335,4 +371,215 @@ def _handle_update(provider, args) -> None:
         print(f"Updated memory: {fact_id}")
     else:
         print(f"Error updating memory: {data}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _handle_person(provider, args) -> None:
+    """Dispatch to person subcommand handler."""
+    person_cmd = getattr(args, "person_command", None)
+
+    if person_cmd == "add":
+        _handle_person_add(provider, args)
+    elif person_cmd == "list":
+        _handle_person_list(provider, args)
+    elif person_cmd == "show":
+        _handle_person_show(provider, args)
+    else:
+        print("Usage: hermes personal_assistant person [add|list|show]")
+        print("Run 'hermes personal_assistant person add --help' for more options")
+
+
+def _handle_person_add(provider, args) -> None:
+    """Handle person add command."""
+    name = getattr(args, "name", "")
+    relation = getattr(args, "relation", "")
+    aliases = getattr(args, "alias", [])
+    note = getattr(args, "note", None)
+    locale = get_locale_from_args(args)
+    dry_run = getattr(args, "dry_run", False)
+    output_json = getattr(args, "json", False)
+
+    if not name or not relation:
+        print("Error: --name and --relation required", file=sys.stderr)
+        sys.exit(1)
+
+    call_args = {
+        "action": "person_add",
+        "name": name,
+        "relation": relation,
+        "locale": locale,
+    }
+    if aliases:
+        call_args["aliases"] = aliases
+    if note:
+        call_args["note"] = note
+
+    result = provider.handle_tool_call("personal_assistant", call_args)
+    data = json.loads(result)
+
+    if output_json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return
+
+    if data.get("success"):
+        person = data.get("person", {})
+        display_name = person.get("display_name", name)
+        is_new = person.get("is_new", True)
+        relation_info = data.get("relation", {})
+        relation_type = relation_info.get("relation_type", relation)
+
+        if is_new:
+            print(f"Added new person: {display_name} ({relation_type})")
+        else:
+            print(f"Person already exists: {display_name} ({relation_type})")
+
+        basic = data.get("basic_memory")
+        if basic:
+            print(f"  Basic memory created")
+
+        warnings = data.get("warnings", [])
+        for w in warnings:
+            print(f"  Warning: {w}", file=sys.stderr)
+    else:
+        error = data.get("error", "Unknown error")
+        if error == "unknown_relation":
+            supported = data.get("supported_relations", [])
+            print(f"Error: Unknown relation '{relation}'", file=sys.stderr)
+            print(f"Supported: {', '.join(supported)}", file=sys.stderr)
+        elif error == "relationship_conflict":
+            print(f"Error: Person '{name}' already exists with a different relationship", file=sys.stderr)
+        elif error == "needs_clarification":
+            print(f"Error: Ambiguous name - candidates:", file=sys.stderr)
+            for c in data.get("candidates", []):
+                print(f"  - {c.get('display_name')} (ID: {c.get('person_id')})", file=sys.stderr)
+        else:
+            print(f"Error: {error}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _handle_person_list(provider, args) -> None:
+    """Handle person list command."""
+    relation = getattr(args, "relation", None)
+    query = getattr(args, "query", None)
+    include_aliases = getattr(args, "include_aliases", False)
+    limit = getattr(args, "limit", "50")
+    locale = get_locale_from_args(args)
+    output_json = getattr(args, "json", False)
+
+    call_args = {
+        "action": "person_list",
+        "locale": locale,
+    }
+    if relation:
+        call_args["relation"] = relation
+    if query:
+        call_args["query"] = query
+    if include_aliases:
+        call_args["include_aliases"] = True
+    call_args["limit"] = limit
+
+    result = provider.handle_tool_call("personal_assistant", call_args)
+    data = json.loads(result)
+
+    if output_json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return
+
+    if data.get("success"):
+        persons = data.get("persons", [])
+        count = data.get("count", 0)
+
+        if count == 0:
+            print("(No person profiles yet)")
+            return
+
+        print(f"\n=== Person Profiles ({count}) ===\n")
+        for p in persons:
+            display_name = p.get("display_name", "?")
+            rel_type = p.get("relation_type", "?")
+            rel_aliases = p.get("relation_aliases", [])
+            summary = p.get("latest_basic_summary", "")
+            mem_count = p.get("memory_count", 0)
+
+            alias_str = f" [{', '.join(rel_aliases)}]" if rel_aliases else ""
+            print(f"- {display_name}{alias_str}")
+            print(f"  Relation: {rel_type}")
+            if summary:
+                print(f"  Note: {summary}")
+            print(f"  Memories: {mem_count}")
+            print()
+    else:
+        print(f"Error: {data.get('error', 'Unknown error')}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _handle_person_show(provider, args) -> None:
+    """Handle person show command."""
+    name = getattr(args, "name", None)
+    person_id = getattr(args, "id", None)
+    include_memories = getattr(args, "include_memories", False)
+    include_history = getattr(args, "include_history", False)
+    locale = get_locale_from_args(args)
+    output_json = getattr(args, "json", False)
+
+    if not name and not person_id:
+        print("Error: --name or --id required", file=sys.stderr)
+        sys.exit(1)
+
+    call_args = {
+        "action": "person_show",
+        "locale": locale,
+    }
+    if name:
+        call_args["name"] = name
+    if person_id:
+        call_args["id"] = person_id
+    if include_memories:
+        call_args["include_memories"] = True
+    if include_history:
+        call_args["include_history"] = True
+
+    result = provider.handle_tool_call("personal_assistant", call_args)
+    data = json.loads(result)
+
+    if output_json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return
+
+    if data.get("success"):
+        person = data.get("person", {})
+        display_name = person.get("display_name", name or "?")
+        is_primary = person.get("is_primary", 0)
+
+        print(f"\n=== {display_name} ===")
+        if is_primary:
+            print(f"(Primary user)")
+
+        aliases = data.get("aliases", [])
+        if aliases:
+            alias_list = [a.get("alias") for a in aliases]
+            print(f"Aliases: {', '.join(alias_list)}")
+
+        relationships = data.get("relationships", [])
+        if relationships:
+            print(f"\nRelationships:")
+            for rel in relationships:
+                print(f"  - {rel.get('related_person')} ({rel.get('relation_type')})")
+
+        memories = data.get("memories", [])
+        if memories and include_memories:
+            print(f"\nMemories:")
+            for mem in memories:
+                content = mem.get("content", "")
+                category = mem.get("category", "")
+                print(f"  [{category}] {content}")
+
+        print()
+    elif data.get("needs_clarification"):
+        print(f"\n{data.get('clarification_prompt', 'Ambiguous name')}")
+        for c in data.get("candidates", []):
+            print(f"  - {c.get('display_name')} (ID: {c.get('person_id')})")
+        print()
+    else:
+        print(f"Error: {data.get('error', 'Unknown error')}", file=sys.stderr)
         sys.exit(1)

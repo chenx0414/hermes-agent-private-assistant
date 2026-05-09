@@ -226,8 +226,8 @@ class MemoryQueryResolver:
                 elif alias_res.status == "group":
                     # Multiple persons matched (e.g., "同事")
                     nonlocal subject_person_ids
-                    subject_person_ids = list(alias_res.person_ids)
-                    reasons.append(f"alias '{ref}' resolved to group ({len(alias_res.person_ids)} persons)")
+                    subject_person_ids = list(dict.fromkeys(alias_res.person_ids))
+                    reasons.append(f"alias '{ref}' resolved to group ({len(subject_person_ids)} persons)")
                     return None
                 # alias_res.status == "not_found": fall through to legacy lookup
 
@@ -304,7 +304,7 @@ class MemoryQueryResolver:
                 reasons.append("subject set to primary person for relationship query")
 
         # Primary pronoun fallback (only if no relation keyword was found and scope != 'all')
-        if resolved_subject_id is None and resolved_scope != "all":
+        if resolved_subject_id is None and not subject_person_ids and resolved_scope != "all":
             if self._contains_keywords(normalized, _PRIMARY_PERSON_KEYWORDS):
                 primary = person_repo.get_primary(owner_user_id)
                 if primary:
@@ -350,8 +350,10 @@ class MemoryQueryResolver:
         """
         for kw in keywords:
             if kw.lower().isascii():
-                # English keyword: use word-boundary regex
-                pattern = r'\b' + re.escape(kw.lower()) + r'\b'
+                # English keyword: use ASCII-only boundaries. Python \b treats
+                # adjacent CJK letters as word chars, so "我的leader是谁" would
+                # otherwise fail to match "leader".
+                pattern = r'(?<![A-Za-z0-9_])' + re.escape(kw.lower()) + r'(?![A-Za-z0-9_])'
                 if re.search(pattern, text):
                     return True
             elif kw.lower() in text:
@@ -372,8 +374,9 @@ class MemoryQueryResolver:
         """
         for relation_expr, rel_type in RELATION_TYPE_MAP.items():
             if relation_expr.lower().isascii():
-                # English keyword: use word-boundary regex to avoid substring matches
-                pattern = r'\b' + re.escape(relation_expr.lower()) + r'\b'
+                # English keyword: use ASCII-only boundaries so mixed CJK/English
+                # queries like "我的leader是谁" still match.
+                pattern = r'(?<![A-Za-z0-9_])' + re.escape(relation_expr.lower()) + r'(?![A-Za-z0-9_])'
                 if re.search(pattern, normalized):
                     return (relation_expr, rel_type)
             else:
@@ -391,6 +394,9 @@ class MemoryQueryResolver:
         """
         import re
 
+        original = self._strip_person_overview_affixes(original)
+        normalized = original.lower().strip()
+
         # All keywords to skip: relation types, primary pronouns, common query words
         skip_lower: set[str] = set()
         for kw in RELATION_TYPE_MAP.keys():
@@ -398,7 +404,9 @@ class MemoryQueryResolver:
         for kw in _PRIMARY_PERSON_KEYWORDS:
             skip_lower.add(kw.lower())
         skip_lower |= {"喜欢", "什么", "how", "what", "的", "是", "怎么样", "叫", "名字",
-                        "does", "do", "is", "are", "was", "were", "been", "have", "has", "had"}
+                        "谁", "是谁", "介绍", "介绍一下", "情况", "的情况",
+                        "does", "do", "is", "are", "was", "were", "been", "have", "has", "had",
+                        "who", "tell", "about", "please"}
 
         # For English words: look for words not in skip set
         words = original.split()
@@ -457,6 +465,31 @@ class MemoryQueryResolver:
                 return candidate
 
         return None
+
+    def _strip_person_overview_affixes(self, text: str) -> str:
+        """Strip person-overview question wrappers before name extraction.
+
+        Examples:
+        - 段勇是谁 -> 段勇
+        - 谁是段勇 -> 段勇
+        - 介绍一下段勇 -> 段勇
+        - who is Emma -> Emma
+        - tell me about Emma -> Emma
+        """
+        cleaned = text.strip()
+        cleaned = re.sub(r"^[\s，。！？?]*(谁是|介绍一下|介绍)\s*", "", cleaned)
+        cleaned = re.sub(
+            r"^\s*(who\s+is|tell\s+me\s+about|tell\s+me\s+who\s+is)\s+",
+            "",
+            cleaned,
+            flags=re.I,
+        )
+        cleaned = re.sub(
+            r"\s*(是谁|是什么人|什么人|的情况|情况)[\s，。！？?]*$",
+            "",
+            cleaned,
+        )
+        return cleaned.strip() or text.strip()
 
     def _map_relation_type(self, relation: str) -> str | None:
         """Map a relation expression to a relation_type."""

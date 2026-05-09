@@ -872,6 +872,29 @@ class TestBuildSystemPrompt:
         prompt = agent_with_memory_tool._build_system_prompt()
         assert MEMORY_GUIDANCE in prompt
 
+    def test_personal_assistant_guidance_when_tool_loaded(self):
+        from agent.prompt_builder import MEMORY_GUIDANCE
+
+        tools = _make_tool_defs("memory", "personal_assistant")
+        with (
+            patch("run_agent.get_tool_definitions", return_value=tools),
+            patch("run_agent.check_toolset_requirements", return_value={}),
+            patch("run_agent.OpenAI"),
+        ):
+            credentials = {"api_" + "key": "test-k...7890"}
+            agent = AIAgent(
+                **credentials,
+                base_url="https://openrouter.ai/api/v1",
+                quiet_mode=True,
+                skip_context_files=True,
+                skip_memory=True,
+            )
+
+        prompt = agent._build_system_prompt()
+        assert "Use personal_assistant for user/person facts" in prompt
+        assert "Use the generic memory tool for operational notes" in prompt
+        assert MEMORY_GUIDANCE not in prompt
+
     def test_no_memory_guidance_without_tool(self, agent):
         from agent.prompt_builder import MEMORY_GUIDANCE
 

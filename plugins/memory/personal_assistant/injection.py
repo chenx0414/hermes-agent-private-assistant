@@ -506,6 +506,7 @@ class MemoryInjectionPolicy:
         """Check if resolution has explicit structural signal."""
         return (
             resolution.subject_person_id is not None
+            or bool(resolution.subject_person_ids)
             or resolution.related_person_id is not None
             or resolution.mode == "relationship"
             or resolution.mode == "person_overview"
@@ -818,12 +819,34 @@ class MemoryInjectionManager:
             focus=focus,
         )
 
-        # Search current memories
-        results = self._retriever.search_current(
-            owner_user_id=owner_user_id,
-            resolution=resolution,
-            limit=self._config.candidate_limit,
-        )
+        # Search current memories. Group resolutions (e.g., "同事") need the
+        # same fan-out behavior as the explicit search action; otherwise
+        # relation-group queries produce no injection despite resolving people.
+        if resolution.subject_person_ids:
+            results = []
+            seen: set[tuple[int, int]] = set()
+            for pid in dict.fromkeys(resolution.subject_person_ids):
+                person_resolution = dataclasses.replace(
+                    resolution,
+                    subject_person_id=pid,
+                    subject_person_ids=(),
+                    scope="person",
+                )
+                for r in self._retriever.search_current(
+                    owner_user_id=owner_user_id,
+                    resolution=person_resolution,
+                    limit=self._config.candidate_limit,
+                ):
+                    key = (r.stream_id, r.version_id)
+                    if key not in seen:
+                        seen.add(key)
+                        results.append(r)
+        else:
+            results = self._retriever.search_current(
+                owner_user_id=owner_user_id,
+                resolution=resolution,
+                limit=self._config.candidate_limit,
+            )
 
         # Filter results
         filtered = self._policy.filter_results(query, resolution, results)

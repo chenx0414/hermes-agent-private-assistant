@@ -164,6 +164,128 @@ class TestQueryResolverModes:
         assert result.person_reference == "Emma"
         assert result.subject_person_id == owner_setup["emma"]["id"]
 
+    def test_resolves_chinese_name_without_space_before_overview_suffix(self, resolver, owner_setup):
+        """Query '段勇是谁' strips the overview suffix before resolving the person."""
+        from plugins.memory.personal_assistant.repositories import PersonRepository
+
+        person_repo = PersonRepository(resolver.conn)
+        duan = person_repo.create(
+            owner_user_id=owner_setup["user"]["id"],
+            display_name="段勇",
+            is_primary=False,
+        )
+
+        result = resolver.resolve(
+            owner_user_id=owner_setup["user"]["id"],
+            query="段勇是谁",
+        )
+
+        assert result.mode == "person_overview"
+        assert result.person_reference == "段勇"
+        assert result.subject_person_id == duan["id"]
+
+    def test_resolves_overview_prefix_before_chinese_name(self, resolver, owner_setup):
+        """Query '介绍一下段勇' strips the overview prefix before resolving the person."""
+        from plugins.memory.personal_assistant.repositories import PersonRepository
+
+        person_repo = PersonRepository(resolver.conn)
+        duan = person_repo.create(
+            owner_user_id=owner_setup["user"]["id"],
+            display_name="段勇",
+            is_primary=False,
+        )
+
+        result = resolver.resolve(
+            owner_user_id=owner_setup["user"]["id"],
+            query="介绍一下段勇",
+        )
+
+        assert result.mode == "person_overview"
+        assert result.person_reference == "段勇"
+        assert result.subject_person_id == duan["id"]
+
+    def test_resolves_leader_relation_before_primary_pronoun(self, resolver, owner_setup):
+        """Query '我的leader是谁' should resolve the leader relation, not owner pronoun."""
+        from plugins.memory.personal_assistant.repositories import PersonAliasRepository
+
+        alias_schema = (
+            Path(__file__).parent.parent.parent.parent
+            / "plugins"
+            / "memory"
+            / "personal_assistant"
+            / "003_person_aliases.sql"
+        )
+        resolver.conn.executescript(alias_schema.read_text())
+        resolver.conn.commit()
+
+        alias_repo = PersonAliasRepository(resolver.conn)
+        from plugins.memory.personal_assistant.alias_resolver import PersonAliasResolver
+
+        alias_resolver = PersonAliasResolver(resolver.conn)
+        leader_resolver = resolver.__class__(resolver.conn, alias_resolver)
+        alias_repo.create(
+            owner_user_id=owner_setup["user"]["id"],
+            person_id=owner_setup["emma"]["id"],
+            alias="leader",
+            alias_type="relation",
+            relation_type="colleague",
+        )
+
+        result = leader_resolver.resolve(
+            owner_user_id=owner_setup["user"]["id"],
+            query="我的leader是谁",
+        )
+
+        assert result.mode == "person_overview"
+        assert result.subject_person_id == owner_setup["emma"]["id"]
+        assert result.scope != "primary"
+
+    def test_relation_group_does_not_fall_back_to_primary_pronoun(self, resolver, owner_setup):
+        """A many-relation group in '我的同事是谁' should not be overwritten by 我."""
+        from plugins.memory.personal_assistant.repositories import PersonAliasRepository
+
+        alias_schema = (
+            Path(__file__).parent.parent.parent.parent
+            / "plugins"
+            / "memory"
+            / "personal_assistant"
+            / "003_person_aliases.sql"
+        )
+        resolver.conn.executescript(alias_schema.read_text())
+        resolver.conn.commit()
+
+        alias_repo = PersonAliasRepository(resolver.conn)
+        alias_repo.create(
+            owner_user_id=owner_setup["user"]["id"],
+            person_id=owner_setup["emma"]["id"],
+            alias="同事",
+            alias_type="relation",
+            relation_type="colleague",
+        )
+        alias_repo.create(
+            owner_user_id=owner_setup["user"]["id"],
+            person_id=owner_setup["girlfriend"]["id"],
+            alias="同事",
+            alias_type="relation",
+            relation_type="colleague",
+        )
+
+        from plugins.memory.personal_assistant.alias_resolver import PersonAliasResolver
+
+        group_resolver = resolver.__class__(resolver.conn, PersonAliasResolver(resolver.conn))
+        result = group_resolver.resolve(
+            owner_user_id=owner_setup["user"]["id"],
+            query="我的同事是谁",
+        )
+
+        assert result.mode == "person_overview"
+        assert result.subject_person_id is None
+        assert set(result.subject_person_ids) == {
+            owner_setup["emma"]["id"],
+            owner_setup["girlfriend"]["id"],
+        }
+        assert result.scope != "primary"
+
     def test_resolves_current_mode_by_default(self, resolver, owner_setup):
         """Query without special keywords defaults to current mode."""
         result = resolver.resolve(

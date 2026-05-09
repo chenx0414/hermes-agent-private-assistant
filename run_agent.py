@@ -126,7 +126,8 @@ from agent.retry_utils import jittered_backoff
 from agent.error_classifier import classify_api_error, FailoverReason
 from agent.prompt_builder import (
     DEFAULT_AGENT_IDENTITY, PLATFORM_HINTS,
-    MEMORY_GUIDANCE, SESSION_SEARCH_GUIDANCE, SKILLS_GUIDANCE,
+    MEMORY_GUIDANCE, PERSONAL_ASSISTANT_MEMORY_GUIDANCE,
+    SESSION_SEARCH_GUIDANCE, SKILLS_GUIDANCE,
     HERMES_AGENT_HELP_GUIDANCE,
     build_nous_subscription_prompt,
 )
@@ -4457,6 +4458,8 @@ class AIAgent:
         """
         if interrupted:
             return
+        if getattr(self, "_memory_write_context", "foreground") == "background_review":
+            return
         if not (self._memory_manager and final_response and original_user_message):
             return
         try:
@@ -4648,7 +4651,10 @@ class AIAgent:
 
         # Tool-aware behavioral guidance: only inject when the tools are loaded
         tool_guidance = []
-        if "memory" in self.valid_tool_names:
+        has_personal_assistant_memory = "personal_assistant" in self.valid_tool_names
+        if has_personal_assistant_memory:
+            tool_guidance.append(PERSONAL_ASSISTANT_MEMORY_GUIDANCE)
+        if "memory" in self.valid_tool_names and not has_personal_assistant_memory:
             tool_guidance.append(MEMORY_GUIDANCE)
         if "session_search" in self.valid_tool_names:
             tool_guidance.append(SESSION_SEARCH_GUIDANCE)

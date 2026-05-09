@@ -123,7 +123,11 @@ def _empty_memories(locale: str) -> str:
 TOOL_DESCRIPTIONS = {
     "en": {
         "name": "personal_assistant",
-        "description": "Store and retrieve facts about the user in Chinese or English.",
+        "description": (
+            "Store/search private personal-assistant memories about the user and people "
+            "connected to them. Use this instead of generic memory for person facts, "
+            "relationships, preferences, projects, and questions like 'who is X'."
+        ),
         "action_add": "Add a new fact about the user",
         "action_search": "Search stored facts",
         "action_list": "List facts by category",
@@ -139,7 +143,10 @@ TOOL_DESCRIPTIONS = {
     },
     "zh": {
         "name": "personal_assistant",
-        "description": "以中文或英文存储和检索关于用户的事实。",
+        "description": (
+            "存储/检索私人助理记忆：用户本人以及与用户有关的人物、关系、偏好、项目和“某人是谁”类问题。"
+            "人物事实和关系事实应优先使用此工具，而不是通用 memory。"
+        ),
         "action_add": "添加关于用户的新事实",
         "action_search": "搜索已存储的事实",
         "action_list": "按类别列出事实",

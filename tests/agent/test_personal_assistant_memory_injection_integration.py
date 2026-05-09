@@ -285,3 +285,36 @@ class TestPersonalAssistantPrefetchContent:
         result = personal_assistant_provider.prefetch("帮我查一下女朋友喜欢什么", session_id="test")
         # Should return memory about girlfriend
         assert "女朋友" in result
+
+    def test_relation_group_query_injects_person_memories(self, personal_assistant_provider):
+        """Queries like '我的leader是谁' resolve relation groups before Owner pronouns."""
+        result = personal_assistant_provider.prefetch("我的leader是谁", session_id="test")
+        assert "Emma 在做后端开发" in result
+        assert "我喜欢摄影" not in result
+
+    def test_many_relation_group_query_injects_each_person(self, personal_assistant_provider):
+        """Relation groups with multiple people should be searched during injection."""
+        personal_assistant_provider.handle_tool_call(
+            "personal_assistant",
+            {
+                "action": "add",
+                "content_zh": "同事",
+                "category": "relationship",
+                "person_name": "Bob",
+                "relation": "同事",
+            },
+        )
+        personal_assistant_provider.handle_tool_call(
+            "personal_assistant",
+            {
+                "action": "add",
+                "content_zh": "Bob 在做数据平台",
+                "category": "project",
+                "person_name": "Bob",
+            },
+        )
+
+        result = personal_assistant_provider.prefetch("我的同事是谁", session_id="test")
+        assert "Emma 在做后端开发" in result
+        assert "Bob 在做数据平台" in result
+        assert "我喜欢摄影" not in result

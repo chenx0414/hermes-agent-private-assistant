@@ -993,6 +993,25 @@ class TestOnMemoryWriteBridge:
         assert good.memory_writes == [("add", "user", "test")]
 
 
+class TestExternalMemoryTurnSync:
+    def test_background_review_turn_not_synced_to_external_memory(self):
+        """Background review prompts are internal instructions, not user facts."""
+        from run_agent import AIAgent
+
+        agent = AIAgent.__new__(AIAgent)
+        agent._memory_manager = MagicMock()
+        agent._memory_write_context = "background_review"
+
+        agent._sync_external_memory_for_turn(
+            original_user_message=AIAgent._SKILL_REVIEW_PROMPT,
+            final_response="Nothing to save.",
+            interrupted=False,
+        )
+
+        agent._memory_manager.sync_all.assert_not_called()
+        agent._memory_manager.queue_prefetch_all.assert_not_called()
+
+
 class TestHonchoCadenceTracking:
     """Verify Honcho provider cadence gating depends on on_turn_start().
 

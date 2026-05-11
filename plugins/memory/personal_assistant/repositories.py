@@ -261,6 +261,7 @@ class MemoryStreamRepository:
         value_json: dict,
         summary: str,
         related_person_id: int | None = None,
+        memory_subject_id: int | None = None,
         importance: int = 0,
         sensitivity: str = "normal",
         valid_from: str | None = None,
@@ -269,30 +270,41 @@ class MemoryStreamRepository:
         """Create a new memory stream with its first version.
 
         This creates both the stream and version 1 in a single transaction.
+        memory_subject_id is used for general (non-person) memories.
         """
         if valid_from is None:
             from datetime import datetime, timezone
 
             valid_from = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S%z")
 
+        # Build INSERT statement dynamically based on available columns
+        # This supports both schemas with and without memory_subject_id column
+        base_columns = [
+            "owner_user_id", "subject_person_id", "related_person_id",
+            "category_id", "stream_key", "title", "importance", "sensitivity",
+        ]
+        base_values = [
+            owner_user_id, subject_person_id, related_person_id,
+            category_id, stream_key, title, importance, sensitivity,
+        ]
+
+        # Check if memory_subject_id column exists
+        cursor = self.conn.execute("PRAGMA table_info(memory_streams)")
+        existing_columns = {row[1] for row in cursor.fetchall()}
+
+        if "memory_subject_id" in existing_columns:
+            columns = base_columns + ["memory_subject_id"]
+            values = base_values + [memory_subject_id]
+        else:
+            columns = base_columns
+            values = base_values
+
+        placeholders = ", ".join(["?"] * len(columns))
+        columns_sql = ", ".join(columns)
+
         cursor = self.conn.execute(
-            """
-            INSERT INTO memory_streams (
-                owner_user_id, subject_person_id, related_person_id,
-                category_id, stream_key, title, importance, sensitivity
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                owner_user_id,
-                subject_person_id,
-                related_person_id,
-                category_id,
-                stream_key,
-                title,
-                importance,
-                sensitivity,
-            ),
+            f"INSERT INTO memory_streams ({columns_sql}) VALUES ({placeholders})",
+            tuple(values),
         )
         stream_id = cursor.lastrowid
 

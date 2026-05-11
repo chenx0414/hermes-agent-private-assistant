@@ -27,7 +27,9 @@ from .repositories import (
     MemoryVersionRepository,
 )
 from .identity_resolver import IdentityResolver
-from .category_mapper import fact_type_to_category_code, category_code_to_fact_type
+from .category_mapper import fact_type_to_category_code, category_code_to_fact_type, normalize_category
+from .subject_resolver import MemorySubjectResolver
+from .general_taxonomy import GENERAL_CATEGORY_CODES, CATEGORY_TO_SUBJECT_TYPE
 
 logger = logging.getLogger(__name__)
 
@@ -143,6 +145,9 @@ class PersonalAssistantProvider(MemoryProvider):
         # Initialize identity resolver
         self._identity_resolver = IdentityResolver(self._conn)
 
+        # Initialize general subject resolver
+        self._subject_resolver = MemorySubjectResolver(self._conn)
+
         # Initialize alias resolver
         from .alias_resolver import PersonAliasResolver
         self._alias_resolver = PersonAliasResolver(self._conn)
@@ -201,6 +206,104 @@ class PersonalAssistantProvider(MemoryProvider):
 
         # Ensure person_aliases table exists (added in 003_person_aliases.sql)
         self._ensure_person_aliases_schema()
+
+        # Ensure general memory subjects schema (added in 005_general_memory_subjects.sql)
+        self._ensure_general_memory_subjects_schema()
+
+    def _ensure_general_memory_subjects_schema(self) -> None:
+        """Ensure memory_subjects, memory_subject_aliases tables and new memory_streams columns exist.
+
+        This migration adds:
+        - memory_subjects table for non-person subjects
+        - memory_subject_aliases table for subject aliases
+        - subject_kind column on memory_streams (defaults to 'person')
+        - memory_subject_id column on memory_streams (nullable FK)
+        - context_json column on memory_streams
+        - new indexes for general subject queries
+        """
+        # Ensure memory_subjects table exists
+        cursor = self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='memory_subjects'"
+        )
+        subjects_table_existed = cursor.fetchone() is not None
+
+        if not subjects_table_existed:
+            schema_path = Path(__file__).parent / "005_general_memory_subjects.sql"
+            if schema_path.exists():
+                with open(schema_path) as f:
+                    schema_sql = f.read()
+                self._conn.executescript(schema_sql)
+                self._conn.commit()
+
+        # Always ensure memory_streams columns exist (works for both fresh install and existing)
+        self._ensure_memory_streams_general_columns()
+
+        # Ensure memory_subject_aliases table exists
+        cursor = self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='memory_subject_aliases'"
+        )
+        if cursor.fetchone() is None:
+            schema_path = Path(__file__).parent / "005_general_memory_subjects.sql"
+            if schema_path.exists():
+                with open(schema_path) as f:
+                    schema_sql = f.read()
+                self._conn.executescript(schema_sql)
+                self._conn.commit()
+
+        # Ensure new indexes exist
+        self._ensure_general_memory_indexes()
+
+    def _ensure_memory_streams_general_columns(self) -> None:
+        """Ensure memory_streams has new columns for general subjects.
+
+        Adds subject_kind, memory_subject_id, context_json columns if they don't exist.
+        """
+        # Get existing columns
+        cursor = self._conn.execute("PRAGMA table_info(memory_streams)")
+        existing_columns = {row[1] for row in cursor.fetchall()}
+
+        # Add subject_kind if not exists
+        if "subject_kind" not in existing_columns:
+            self._conn.execute(
+                "ALTER TABLE memory_streams ADD COLUMN subject_kind TEXT NOT NULL DEFAULT 'person'"
+            )
+
+        # Add memory_subject_id if not exists
+        if "memory_subject_id" not in existing_columns:
+            self._conn.execute(
+                "ALTER TABLE memory_streams ADD COLUMN memory_subject_id INTEGER"
+            )
+
+        # Add context_json if not exists
+        if "context_json" not in existing_columns:
+            self._conn.execute(
+                "ALTER TABLE memory_streams ADD COLUMN context_json TEXT NOT NULL DEFAULT '{}'"
+            )
+
+        self._conn.commit()
+
+    def _ensure_general_memory_indexes(self) -> None:
+        """Ensure indexes for general subject queries exist."""
+        # Get existing indexes
+        cursor = self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='memory_streams'"
+        )
+        existing_indexes = {row[0] for row in cursor.fetchall()}
+
+        # Create indexes if they don't exist
+        if not any("subject_kind" in idx for idx in existing_indexes):
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_memory_streams_subject_kind "
+                "ON memory_streams(owner_user_id, subject_kind, status)"
+            )
+
+        if not any("memory_subject" in idx for idx in existing_indexes):
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_memory_streams_memory_subject "
+                "ON memory_streams(owner_user_id, memory_subject_id, status)"
+            )
+
+        self._conn.commit()
 
     def _ensure_person_aliases_schema(self) -> None:
         """Ensure the person_aliases table exists."""
@@ -534,6 +637,8 @@ class PersonalAssistantProvider(MemoryProvider):
         user_id: str,
         input_text: str = "",
         extracted_fact: dict | None = None,
+        is_general_memory: bool = False,
+        workspace_path: str | None = None,
     ) -> dict:
         """Save a fact using repositories with identity resolution.
 
@@ -543,6 +648,21 @@ class PersonalAssistantProvider(MemoryProvider):
         # Get owner
         user = self._get_or_create_user(user_id)
 
+        if is_general_memory:
+            # Route to general memory flow via MemorySubjectResolver
+            return self._save_general_memory(
+                user=user,
+                content=content,
+                category_code=category_code,
+                tags=tags,
+                trust_score=trust_score,
+                source_turn=source_turn,
+                input_text=input_text,
+                extracted_fact=extracted_fact,
+                workspace_path=workspace_path,
+            )
+
+        # Person memory flow (existing logic)
         # Resolve subject person via IdentityResolver
         resolution = self._identity_resolver.resolve(
             owner_user_id=user["id"],
@@ -622,6 +742,146 @@ class PersonalAssistantProvider(MemoryProvider):
             "fact_id": str(version["id"]),
             "stream_id": stream["id"],
         }
+
+    def _save_general_memory(
+        self,
+        user: dict,
+        content: dict,
+        category_code: str,
+        tags: list,
+        trust_score: float,
+        source_turn: int,
+        input_text: str,
+        extracted_fact: dict | None,
+        workspace_path: str | None,
+    ) -> dict:
+        """Save a general memory (non-person) via MemorySubjectResolver.
+
+        Per spec section 8.1, general memories use subjects (project, tool, environment, etc.)
+        instead of person identity.
+        """
+        from .general_taxonomy import build_stream_key
+
+        # Resolve subject via MemorySubjectResolver
+        resolution = self._subject_resolver.resolve_for_write(
+            owner_user_id=user["id"],
+            input_text=input_text,
+            extracted_fact=extracted_fact,
+        )
+
+        # Get or create the subject
+        if resolution.subject_type and resolution.subject_key:
+            subject, created = self._subject_resolver.get_or_create_subject(
+                owner_user_id=user["id"],
+                subject_type=resolution.subject_type,
+                subject_key=resolution.subject_key,
+                display_name=resolution.display_name or resolution.subject_key,
+                metadata={"workspace_path": workspace_path} if workspace_path else None,
+            )
+            memory_subject_id = subject["id"]
+
+            # Add aliases if provided
+            subject_aliases = extracted_fact.get("subject_aliases", []) if extracted_fact else []
+            for alias in subject_aliases:
+                self._subject_resolver.add_alias(
+                    owner_user_id=user["id"],
+                    memory_subject_id=memory_subject_id,
+                    alias=alias,
+                    alias_type="inferred",
+                    confidence=0.8,
+                )
+        else:
+            # No subject resolved - use a generic subject
+            memory_subject_id = None
+
+        # Build stream key for general memory
+        stream_key = resolution.stream_key_hint or build_stream_key(
+            subject_kind=resolution.subject_kind or "general",
+            subject_key=resolution.subject_key,
+            category_code=category_code,
+        )
+
+        # Get or create stream for general memory
+        title = content.get("en", content.get("zh", ""))
+        stream = self._get_or_create_general_stream(
+            owner_user_id=user["id"],
+            memory_subject_id=memory_subject_id,
+            category_code=category_code,
+            stream_key=stream_key,
+            title=title,
+        )
+
+        # Prepare value_json with general memory metadata
+        value_json = {
+            "content": content,
+            "tags": tags,
+            "trust_score": trust_score,
+            "source_turn": source_turn,
+            "subject_type": resolution.subject_type,
+            "subject_key": resolution.subject_key,
+            "memory_subject_id": memory_subject_id,
+        }
+
+        # Add version
+        version = self._version_repo.add(
+            stream_id=stream["id"],
+            operation="set",
+            value_json=value_json,
+            summary=title,
+            confidence=trust_score,
+            source_type="user_input",
+            observed_at=datetime.now().isoformat(),
+        )
+
+        # Sync FTS index
+        self._sync_fts_for_stream(stream["id"])
+
+        # Sync semantic index
+        self._sync_semantic_for_stream(stream["id"])
+
+        return {
+            "success": True,
+            "fact_id": str(version["id"]),
+            "stream_id": stream["id"],
+        }
+
+    def _get_or_create_general_stream(
+        self,
+        owner_user_id: int,
+        memory_subject_id: int | None,
+        category_code: str,
+        stream_key: str,
+        title: str,
+    ) -> dict:
+        """Get or create a memory stream for a general (non-person) memory.
+
+        For general memories, the stream is identified by stream_key rather than
+        subject_person_id + category_code.
+        """
+        category_id = self._get_category_id(category_code)
+
+        # Check if stream exists for this stream_key
+        streams = self._stream_repo.get_current_memories(
+            owner_user_id=owner_user_id,
+            subject_person_id=None,  # General memories have no person
+            category_code=category_code,
+        )
+        # Filter by stream_key for general memories
+        for stream in streams:
+            if stream.get("stream_key") == stream_key:
+                return stream
+
+        # Create new stream
+        return self._stream_repo.create(
+            owner_user_id=owner_user_id,
+            subject_person_id=None,  # General memories have no person
+            memory_subject_id=memory_subject_id,
+            category_id=category_id,
+            stream_key=stream_key,
+            title=title,
+            value_json={},
+            summary=title,
+        )
 
     def _create_related_person(
         self,
@@ -982,6 +1242,31 @@ class PersonalAssistantProvider(MemoryProvider):
                             "enum": [c.value for c in FactType],
                             "description": get_tool_description("param_category", self._locale),
                         },
+                        "category_code": {
+                            "type": "string",
+                            "description": "Extended memory category code such as project_convention, tool_habit, environment_config, workflow_preference, decision, troubleshooting, resource, implementation_note",
+                        },
+                        "subject_type": {
+                            "type": "string",
+                            "description": "Subject type for general memories: project, tool, environment, workflow, resource, organization, concept, or general",
+                        },
+                        "subject_name": {
+                            "type": "string",
+                            "description": "Display name of the subject (e.g., hermes-agent, scripts/run_tests.sh)",
+                        },
+                        "subject_key": {
+                            "type": "string",
+                            "description": "Normalized subject key for stable identity (e.g., hermes-agent, scripts/run_tests.sh)",
+                        },
+                        "subject_aliases": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Alternative names or phrases that refer to this subject",
+                        },
+                        "workspace_path": {
+                            "type": "string",
+                            "description": "Workspace or repo path this memory relates to (e.g., /Users/xzc/hermes-agent)",
+                        },
                         "tags": {
                             "type": "array",
                             "items": {"type": "string"},
@@ -1119,6 +1404,30 @@ class PersonalAssistantProvider(MemoryProvider):
                 "category": category_code,
             }
 
+        # Check if this is a general memory (not person-based)
+        # General memories use subject_type, subject_key, etc.
+        subject_type = args.get("subject_type")
+        subject_name = args.get("subject_name")
+        subject_key = args.get("subject_key")
+        subject_aliases = args.get("subject_aliases", [])
+        workspace_path = args.get("workspace_path")
+
+        # If subject_type is explicitly provided and not "person", treat as general memory
+        is_general_memory = (
+            (subject_type and subject_type != "person") or
+            (category_code in GENERAL_CATEGORY_CODES and not person_name and not relation)
+        )
+
+        if is_general_memory:
+            extracted_fact = extracted_fact or {}
+            extracted_fact.update({
+                "subject_type": subject_type,
+                "subject_name": subject_name,
+                "subject_key": subject_key,
+                "subject_aliases": subject_aliases,
+                "category": category_code,
+            })
+
         result = self._save_fact_via_repositories(
             content=content,
             category_code=category_code,
@@ -1128,6 +1437,8 @@ class PersonalAssistantProvider(MemoryProvider):
             user_id=self._session_id,
             input_text=input_text,
             extracted_fact=extracted_fact,
+            is_general_memory=is_general_memory,
+            workspace_path=workspace_path,
         )
 
         if result.get("needs_clarification"):

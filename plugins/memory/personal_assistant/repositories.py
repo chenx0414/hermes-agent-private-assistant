@@ -376,42 +376,84 @@ class MemoryStreamRepository:
         category_code: str | None = None,
         subject_person_id: int | None = None,
         related_person_id: int | None = None,
+        memory_subject_id: int | None = None,
         limit: int | None = None,
     ) -> list[dict]:
-        """Get current memories for an owner across all persons.
+        """Get current memories for an owner across all persons and general subjects.
 
-        Optionally filtered by category, subject_person, or related_person.
+        Optionally filtered by category, subject_person, related_person, or memory_subject.
         Returns results with subject and related person display names.
+        For general memories, subject_display_name comes from memory_subjects table.
         """
-        sql = """
-            SELECT
-                m.*,
-                sp.display_name AS subject_display_name,
-                sp.nickname AS subject_nickname,
-                rp.display_name AS related_display_name,
-                rp.nickname AS related_nickname,
-                c.code AS category_code,
-                c.name AS category_name
-            FROM current_memory_versions m
-            JOIN persons sp ON sp.id = m.subject_person_id
-            LEFT JOIN persons rp ON rp.id = m.related_person_id
-            JOIN memory_categories c ON c.id = m.category_id
-            WHERE m.owner_user_id = ?
-              AND (? IS NULL OR c.code = ?)
-              AND (? IS NULL OR m.subject_person_id = ?)
-              AND (? IS NULL OR m.related_person_id = ?)
-            ORDER BY
-                sp.is_primary DESC,
-                m.importance DESC,
-                m.recorded_at DESC,
-                m.title ASC
-        """
+        # Check if memory_subjects table exists (for backward compatibility)
+        cursor = self.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='memory_subjects'"
+        )
+        has_memory_subjects = cursor.fetchone() is not None
+
+        if has_memory_subjects:
+            sql = """
+                SELECT
+                    m.*,
+                    COALESCE(sp.display_name, sub.display_name) AS subject_display_name,
+                    sp.nickname AS subject_nickname,
+                    rp.display_name AS related_display_name,
+                    rp.nickname AS related_nickname,
+                    c.code AS category_code,
+                    c.name AS category_name,
+                    sub.subject_type AS subject_kind,
+                    sub.subject_key AS subject_key
+                FROM current_memory_versions m
+                LEFT JOIN persons sp ON sp.id = m.subject_person_id
+                LEFT JOIN persons rp ON rp.id = m.related_person_id
+                LEFT JOIN memory_subjects sub ON sub.id = m.memory_subject_id
+                JOIN memory_categories c ON c.id = m.category_id
+                WHERE m.owner_user_id = ?
+                  AND (? IS NULL OR c.code = ?)
+                  AND (? IS NULL OR m.subject_person_id = ?)
+                  AND (? IS NULL OR m.related_person_id = ?)
+                  AND (? IS NULL OR m.memory_subject_id = ?)
+                ORDER BY
+                    sp.is_primary DESC,
+                    m.importance DESC,
+                    m.recorded_at DESC,
+                    m.title ASC
+            """
+        else:
+            sql = """
+                SELECT
+                    m.*,
+                    sp.display_name AS subject_display_name,
+                    sp.nickname AS subject_nickname,
+                    rp.display_name AS related_display_name,
+                    rp.nickname AS related_nickname,
+                    c.code AS category_code,
+                    c.name AS category_name,
+                    NULL AS subject_kind,
+                    NULL AS subject_key
+                FROM current_memory_versions m
+                LEFT JOIN persons sp ON sp.id = m.subject_person_id
+                LEFT JOIN persons rp ON rp.id = m.related_person_id
+                JOIN memory_categories c ON c.id = m.category_id
+                WHERE m.owner_user_id = ?
+                  AND (? IS NULL OR c.code = ?)
+                  AND (? IS NULL OR m.subject_person_id = ?)
+                  AND (? IS NULL OR m.related_person_id = ?)
+                ORDER BY
+                    sp.is_primary DESC,
+                    m.importance DESC,
+                    m.recorded_at DESC,
+                    m.title ASC
+            """
+
         params: list[Any] = [
             owner_user_id,
             category_code, category_code,
             subject_person_id, subject_person_id,
             related_person_id, related_person_id,
         ]
+        if has_memory_subjects:
+            params.extend([memory_subject_id, memory_subject_id])
         if limit is not None:
             sql += " LIMIT ?"
             params.append(limit)

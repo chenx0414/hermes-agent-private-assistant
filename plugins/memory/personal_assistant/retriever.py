@@ -136,7 +136,15 @@ class MemoryRetriever:
         query_resolver = MemoryQueryResolver(self.conn)
 
         # Build structured candidates based on resolution
-        if resolution.subject_person_id is not None:
+        if resolution.memory_subject_id is not None:
+            # General subject query (project, tool, environment, etc.)
+            structured_candidates = stream_repo.get_current_memories_for_owner(
+                owner_user_id,
+                memory_subject_id=resolution.memory_subject_id,
+                category_code=resolution.category_code,
+                limit=50,
+            )
+        elif resolution.subject_person_id is not None:
             structured_candidates = stream_repo.get_current_memories_for_owner(
                 owner_user_id,
                 subject_person_id=resolution.subject_person_id,

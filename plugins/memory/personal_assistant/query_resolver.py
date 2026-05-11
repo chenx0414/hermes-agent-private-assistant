@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from .alias_resolver import AliasCandidate
 
 from .identity_resolver import RELATION_TYPE_MAP
+from .general_taxonomy import is_generic_request, CATEGORY_TO_SUBJECT_TYPE
 
 
 # =============================================================================
@@ -58,6 +59,9 @@ class MemoryQueryResolution:
         needs_clarification: True if alias is ambiguous and needs user clarification
         clarification_prompt: Prompt to show user when clarification is needed
         subject_person_ids: Multiple person IDs for group resolution (e.g., all colleagues)
+        subject_kind: Subject type for general memories (project, tool, environment, etc.)
+        memory_subject_id: Resolved general memory subject ID (for general memory queries)
+        subject_key: Normalized subject key for general memories
     """
 
     original_query: str
@@ -76,6 +80,10 @@ class MemoryQueryResolution:
     clarification_prompt: str | None = None
     subject_person_ids: tuple[int, ...] = field(default_factory=tuple)
     candidates: tuple["AliasCandidate", ...] = field(default_factory=tuple)
+    # General subject fields
+    subject_kind: str | None = None
+    memory_subject_id: int | None = None
+    subject_key: str | None = None
 
 
 # =============================================================================
@@ -322,6 +330,35 @@ class MemoryQueryResolver:
         # Step 4: Build query terms for text matching
         query_terms = self._extract_query_terms(query)
 
+        # Step 5: Resolve general subject (project, tool, environment, etc.)
+        resolved_subject_kind: str | None = None
+        resolved_memory_subject_id: int | None = None
+        resolved_subject_key: str | None = None
+
+        # Only attempt general subject resolution if:
+        # - No person subject was resolved
+        # - Query is not a generic request
+        # - Query contains general subject indicators or has extended category
+        if (
+            resolved_subject_id is None
+            and not subject_person_ids
+            and not is_generic_request(query)
+        ):
+            from .subject_resolver import MemorySubjectResolver
+
+            subject_resolver = MemorySubjectResolver(self.conn)
+            subject_resolution = subject_resolver.resolve_for_query(
+                owner_user_id=owner_user_id,
+                query=query,
+                explicit_subject_type=category_code and CATEGORY_TO_SUBJECT_TYPE.get(category_code),
+            )
+
+            if subject_resolution and subject_resolution.memory_subject_id is not None:
+                resolved_subject_kind = subject_resolution.subject_kind
+                resolved_memory_subject_id = subject_resolution.memory_subject_id
+                resolved_subject_key = subject_resolution.subject_key
+                reasons.append(f"general subject resolved: {subject_resolution.subject_kind}/{subject_resolution.subject_key}")
+
         return MemoryQueryResolution(
             original_query=query,
             normalized_query=normalized,
@@ -339,6 +376,9 @@ class MemoryQueryResolver:
             clarification_prompt=clarification_prompt,
             subject_person_ids=tuple(subject_person_ids),
             candidates=tuple(candidates),
+            subject_kind=resolved_subject_kind,
+            memory_subject_id=resolved_memory_subject_id,
+            subject_key=resolved_subject_key,
         )
 
     def _contains_keywords(self, text: str, keywords: set[str]) -> bool:

@@ -253,6 +253,9 @@ class PersonalAssistantProvider(MemoryProvider):
         # Ensure new indexes exist
         self._ensure_general_memory_indexes()
 
+        # Update current_memory_versions view to include new columns
+        self._ensure_general_memory_view_columns()
+
     def _ensure_memory_streams_general_columns(self) -> None:
         """Ensure memory_streams has new columns for general subjects.
 
@@ -304,6 +307,56 @@ class PersonalAssistantProvider(MemoryProvider):
             )
 
         self._conn.commit()
+
+    def _ensure_general_memory_view_columns(self) -> None:
+        """Update current_memory_versions view to include memory_subject_id and subject_kind.
+
+        SQLite doesn't support ALTER VIEW, so we drop and recreate with new columns.
+        This is safe to run multiple times.
+        """
+        # Check if view needs updating (doesn't have the new columns)
+        cursor = self._conn.execute("PRAGMA table_info(current_memory_versions)")
+        existing_columns = {row[1] for row in cursor.fetchall()}
+
+        if "memory_subject_id" not in existing_columns:
+            # Drop and recreate view with new columns
+            self._conn.execute("DROP VIEW IF EXISTS current_memory_versions")
+            self._conn.execute("""
+                CREATE VIEW IF NOT EXISTS current_memory_versions AS
+                SELECT
+                    s.id AS stream_id,
+                    s.owner_user_id,
+                    s.subject_person_id,
+                    s.related_person_id,
+                    s.category_id,
+                    s.stream_key,
+                    s.title,
+                    s.description,
+                    s.status AS stream_status,
+                    s.importance,
+                    s.sensitivity,
+                    s.memory_subject_id,
+                    s.subject_kind,
+                    v.id AS version_id,
+                    v.version_no,
+                    v.valid_from,
+                    v.valid_to,
+                    v.recorded_at,
+                    v.observed_at,
+                    v.operation,
+                    v.summary,
+                    v.value_json,
+                    v.confidence,
+                    v.source_type,
+                    v.source_ref
+                FROM memory_streams s
+                JOIN memory_versions v ON v.stream_id = s.id
+                WHERE
+                    s.status = 'active'
+                    AND v.valid_to IS NULL
+                    AND v.operation != 'delete'
+            """)
+            self._conn.commit()
 
     def _ensure_person_aliases_schema(self) -> None:
         """Ensure the person_aliases table exists."""

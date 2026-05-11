@@ -271,6 +271,7 @@ class TestGetOrCreateGeneralStream:
         stream = provider._get_or_create_general_stream(
             owner_user_id=owner["id"],
             memory_subject_id=1,
+            subject_kind="project",
             category_code="project_convention",
             stream_key="project:hermes-agent:project_convention",
             title="TDD Rule",
@@ -280,6 +281,7 @@ class TestGetOrCreateGeneralStream:
         provider._stream_repo.create.assert_called_once()
         call_args = provider._stream_repo.create.call_args
         assert call_args.kwargs["memory_subject_id"] == 1
+        assert call_args.kwargs["subject_kind"] == "project"
         assert call_args.kwargs["stream_key"] == "project:hermes-agent:project_convention"
 
     def test_returns_existing_stream_for_general_memory(self, conn, init_schema, owner, provider):
@@ -298,6 +300,7 @@ class TestGetOrCreateGeneralStream:
         stream = provider._get_or_create_general_stream(
             owner_user_id=owner["id"],
             memory_subject_id=1,
+            subject_kind="project",
             category_code="project_convention",
             stream_key="project:hermes-agent:project_convention",
             title="TDD Rule",

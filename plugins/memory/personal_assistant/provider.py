@@ -18,6 +18,7 @@ from .i18n import (
     auto_detect_locale,
 )
 from .learning import extract_facts_from_text, is_duplicate_content, infer_category_from_keywords
+from .learning_general import extract_general_facts
 from .profile import Fact, FactType, UserProfile
 from .repositories import (
     AppUserRepository,
@@ -314,11 +315,11 @@ class PersonalAssistantProvider(MemoryProvider):
         SQLite doesn't support ALTER VIEW, so we drop and recreate with new columns.
         This is safe to run multiple times.
         """
-        # Check if view needs updating (doesn't have the new columns)
+        # Check if view needs updating (doesn't have both new columns)
         cursor = self._conn.execute("PRAGMA table_info(current_memory_versions)")
         existing_columns = {row[1] for row in cursor.fetchall()}
 
-        if "memory_subject_id" not in existing_columns:
+        if "memory_subject_id" not in existing_columns or "subject_key" not in existing_columns:
             # Drop and recreate view with new columns
             self._conn.execute("DROP VIEW IF EXISTS current_memory_versions")
             self._conn.execute("""
@@ -861,6 +862,7 @@ class PersonalAssistantProvider(MemoryProvider):
         stream = self._get_or_create_general_stream(
             owner_user_id=user["id"],
             memory_subject_id=memory_subject_id,
+            subject_kind=resolution.subject_type or "general",
             category_code=category_code,
             stream_key=stream_key,
             title=title,
@@ -904,6 +906,7 @@ class PersonalAssistantProvider(MemoryProvider):
         self,
         owner_user_id: int,
         memory_subject_id: int | None,
+        subject_kind: str,
         category_code: str,
         stream_key: str,
         title: str,
@@ -936,6 +939,7 @@ class PersonalAssistantProvider(MemoryProvider):
             owner_user_id=owner_user_id,
             subject_person_id=placeholder_person_id,  # Placeholder for NOT NULL constraint
             memory_subject_id=memory_subject_id,
+            subject_kind=subject_kind or "general",
             category_id=category_id,
             stream_key=stream_key,
             title=title,
@@ -1247,7 +1251,7 @@ class PersonalAssistantProvider(MemoryProvider):
 
         user_id = session_id or self._session_id
 
-        # Extract facts from user message (learning module returns category codes now)
+        # Extract person facts from user message
         facts = extract_facts_from_text(user_content, self._turn_count, self._locale)
         for fact_data in facts:
             # learning module returns category_code as string (e.g., "interest")
@@ -1272,6 +1276,38 @@ class PersonalAssistantProvider(MemoryProvider):
 
         if facts:
             logger.debug("Extracted %d facts from turn %d", len(facts), self._turn_count)
+
+        # Extract general memory facts (project_convention, tool_habit, environment_config, workflow_preference)
+        general_facts = extract_general_facts(user_content, self._turn_count)
+        for fact_data in general_facts:
+            # Build content dict from extracted fact
+            content = {"en": fact_data.content_en, "zh": fact_data.content_zh}
+
+            result = self._save_fact_via_repositories(
+                content=content,
+                category_code=fact_data.category_code,
+                tags=fact_data.tags,
+                trust_score=fact_data.trust_score,
+                source_turn=self._turn_count,
+                user_id=user_id,
+                input_text=user_content,
+                extracted_fact={
+                    "category": fact_data.category_code,
+                    "subject_type": fact_data.subject_type,
+                    "subject_key": fact_data.subject_key,
+                },
+                is_general_memory=True,
+                workspace_path=getattr(self, "_workspace_path", None),
+            )
+
+            if result.get("needs_clarification"):
+                logger.debug(
+                    "Skipping unresolved general memory: %s",
+                    result["clarification_prompt"],
+                )
+
+        if general_facts:
+            logger.debug("Extracted %d general facts from turn %d", len(general_facts), self._turn_count)
 
     def get_tool_schemas(self) -> list[dict[str, Any]]:
         """Return tool schemas in bilingual format."""
@@ -1428,15 +1464,18 @@ class PersonalAssistantProvider(MemoryProvider):
         if not content:
             return json.dumps({"error": "content_en or content_zh required"})
 
-        # Normalize category - accept both old FactType values and new category codes
-        category_str = args.get("category")
-        if category_str:
-            # Try as FactType value first (backward compat), then as category code
+        # Normalize category - accept category_code first, then legacy category, then infer
+        category_code = args.get("category_code")
+        if category_code:
+            # Already a category code (project_convention, tool_habit, etc.)
+            pass
+        elif args.get("category"):
+            # Legacy FactType values (backward compat)
+            category_str = args["category"]
             try:
                 fact_type = FactType(category_str)
                 category_code = fact_type_to_category_code(fact_type)
             except ValueError:
-                # Treat as new category code
                 category_code = category_str
         else:
             # Infer from content
@@ -1515,7 +1554,15 @@ class PersonalAssistantProvider(MemoryProvider):
         """Handle search action using MemoryQueryResolver and MemoryRetriever."""
         # Extract search parameters
         query = args.get("query", "")
-        category_str = args.get("category")
+        # category_code takes priority over legacy category
+        category_code = args.get("category_code") or args.get("category")
+        # Normalize legacy FactType values to category codes
+        if category_code:
+            try:
+                fact_type = FactType(category_code)
+                category_code = fact_type_to_category_code(fact_type)
+            except ValueError:
+                pass  # already a category code
         person_name = args.get("person_name")
         scope = args.get("scope", "auto")
         include_history = args.get("include_history", False)
@@ -1549,15 +1596,6 @@ class PersonalAssistantProvider(MemoryProvider):
                 "query": query,
                 "mode": "history",
             })
-
-        # Normalize category
-        category_code = None
-        if category_str:
-            try:
-                fact_type = FactType(category_str)
-                category_code = fact_type_to_category_code(fact_type)
-            except ValueError:
-                category_code = category_str
 
         # Resolve query using MemoryQueryResolver
         resolution = self._query_resolver.resolve(
@@ -1697,7 +1735,14 @@ class PersonalAssistantProvider(MemoryProvider):
 
     def _action_list(self, args: dict[str, Any], locale: str) -> str:
         """Handle list action using MemoryRetriever.list_current()."""
-        category_str = args.get("category")
+        category_code = args.get("category_code") or args.get("category")
+        # Normalize legacy FactType values to category codes
+        if category_code:
+            try:
+                fact_type = FactType(category_code)
+                category_code = fact_type_to_category_code(fact_type)
+            except ValueError:
+                pass  # already a category code
         scope = args.get("scope", "all")
         person_name = args.get("person_name")
         limit = args.get("limit", 50)
@@ -1729,15 +1774,6 @@ class PersonalAssistantProvider(MemoryProvider):
             elif alias_res.status == "group":
                 subject_person_ids = list(alias_res.person_ids)
                 scope = "person"
-
-        # Normalize category
-        category_code = None
-        if category_str:
-            try:
-                fact_type = FactType(category_str)
-                category_code = fact_type_to_category_code(fact_type)
-            except ValueError:
-                category_code = category_str
 
         # List using MemoryRetriever
         # For group resolution (multiple person_ids), iterate and merge

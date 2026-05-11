@@ -262,6 +262,7 @@ class MemoryStreamRepository:
         summary: str,
         related_person_id: int | None = None,
         memory_subject_id: int | None = None,
+        subject_kind: str = "person",
         importance: int = 0,
         sensitivity: str = "normal",
         valid_from: str | None = None,
@@ -270,7 +271,7 @@ class MemoryStreamRepository:
         """Create a new memory stream with its first version.
 
         This creates both the stream and version 1 in a single transaction.
-        memory_subject_id is used for general (non-person) memories.
+        memory_subject_id and subject_kind are used for general (non-person) memories.
         """
         if valid_from is None:
             from datetime import datetime, timezone
@@ -278,7 +279,7 @@ class MemoryStreamRepository:
             valid_from = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S%z")
 
         # Build INSERT statement dynamically based on available columns
-        # This supports both schemas with and without memory_subject_id column
+        # This supports both schemas with and without memory_subject_id/subject_kind
         base_columns = [
             "owner_user_id", "subject_person_id", "related_person_id",
             "category_id", "stream_key", "title", "importance", "sensitivity",
@@ -288,13 +289,13 @@ class MemoryStreamRepository:
             category_id, stream_key, title, importance, sensitivity,
         ]
 
-        # Check if memory_subject_id column exists
+        # Check existing columns
         cursor = self.conn.execute("PRAGMA table_info(memory_streams)")
         existing_columns = {row[1] for row in cursor.fetchall()}
 
         if "memory_subject_id" in existing_columns:
-            columns = base_columns + ["memory_subject_id"]
-            values = base_values + [memory_subject_id]
+            columns = base_columns + ["memory_subject_id", "subject_kind"]
+            values = base_values + [memory_subject_id, subject_kind]
         else:
             columns = base_columns
             values = base_values
@@ -395,7 +396,10 @@ class MemoryStreamRepository:
             sql = """
                 SELECT
                     m.*,
-                    COALESCE(sp.display_name, sub.display_name) AS subject_display_name,
+                    CASE
+                        WHEN m.memory_subject_id IS NOT NULL THEN sub.display_name
+                        ELSE sp.display_name
+                    END AS subject_display_name,
                     sp.nickname AS subject_nickname,
                     rp.display_name AS related_display_name,
                     rp.nickname AS related_nickname,

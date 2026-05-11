@@ -168,12 +168,14 @@ def extract_general_facts(text: str, turn_number: int = 0) -> list[GeneralExtrac
                 if not content:
                     content = match.group(0).strip()
                 if len(content) > 3 and not is_rejected_content(content):
+                    # Derive subject_key from matched text rather than hardcoding hermes-agent
+                    subject_key = _derive_project_key(content, text)
                     facts.append(GeneralExtractedFact(
                         content_zh=content,
                         content_en=content,
                         category_code="project_convention",
                         subject_type="project",
-                        subject_key="hermes-agent",
+                        subject_key=subject_key,
                         tags=["general", "auto", "convention"],
                         trust_score=0.85,
                     ))
@@ -282,3 +284,49 @@ def _extract_path_key(value: str) -> str:
                     return part
 
     return value[:50]  # Limit length
+
+
+def _derive_project_key(content: str, full_text: str) -> str:
+    """Derive project subject_key from matched text or fallback to 'general'.
+
+    Attempts to extract a meaningful project identifier from the text.
+    Falls back to 'general' when no specific project can be determined.
+    """
+    # Look for project/repo/workspace mentions in the full text
+    combined = f"{content} {full_text}"
+
+    # Priority 1: Known project names (exact matches)
+    known_projects = ["hermes-agent", "hermes-agent-next"]
+    for proj in known_projects:
+        if proj in combined.lower():
+            return proj
+
+    # Priority 2: "以后/在 X 项目/repo/仓库" pattern
+    project_context_pattern = re.compile(
+        r"(?:以后|在|到|给|的)([a-zA-Z0-9_-]+)(?:项目|repo|仓库|代码)",
+        re.I,
+    )
+    m = project_context_pattern.search(combined)
+    if m:
+        key = m.group(1).strip().lower()
+        if len(key) >= 2:
+            return key
+
+    # Priority 3: Extract from paths or command patterns
+    path_match = re.search(r"([a-zA-Z0-9_-]+/)+([a-zA-Z0-9_-]+)", combined)
+    if path_match:
+        # Get the first meaningful path component (usually the project/repo name)
+        first_dir = path_match.group(1).rstrip("/")
+        if first_dir and first_dir not in ["~", "$", ".", ".."]:
+            return first_dir.lower()
+
+    # Priority 4: Generic alphanumeric identifiers (avoid too short or common words)
+    generic_pattern = re.compile(r"\b([a-zA-Z][a-zA-Z0-9_-]{2,18})\b")
+    for m in generic_pattern.finditer(combined):
+        key = m.group(1).lower()
+        # Skip common Chinese words and tool names
+        if key not in ["一般", "通常", "这个", "什么", "应该", "必须", "需要", "脚本"]:
+            return key
+
+    return "general"
+

@@ -836,18 +836,14 @@ class PersonalAssistantProvider(MemoryProvider):
             )
             memory_subject_id = subject["id"]
 
-            # Add aliases: explicit + default
+            # Add aliases: explicit + default (stable aliases only, no contextual phrases)
             subject_aliases = list(extracted_fact.get("subject_aliases", [])) if extracted_fact else []
-            # Default aliases for project/tool subjects
+            # Subject key and display name are stable aliases
             if resolution.subject_type in ("project", "tool", "environment", "workflow"):
-                # Subject key and display name are always aliases
                 if resolution.subject_key:
                     subject_aliases.append(resolution.subject_key)
                 if resolution.display_name:
                     subject_aliases.append(resolution.display_name)
-                # Common project reference phrases
-                if resolution.subject_type == "project":
-                    subject_aliases.extend(["当前项目", "当前repo", "这个项目", "这个repo"])
             for alias in subject_aliases:
                 self._subject_resolver.add_alias(
                     owner_user_id=user["id"],

@@ -767,18 +767,15 @@ them into invariants before re-requesting review.
 <claude-mem-context>
 # Memory Context
 
-# [hermes-agent] recent context, 2026-05-11 10:35am GMT+8
+# [hermes-agent] recent context, 2026-05-11 12:10pm GMT+8
 
 Legend: 🎯session 🔴bugfix 🟣feature 🔄refactor ✅change 🔵discovery ⚖️decision
 Format: ID TIME TYPE TITLE
 Fetch details: get_observations([IDs]) | Search: mem-search skill
 
-Stats: 50 obs (13,176t read) | 1,331,704t work | 99% savings
+Stats: 50 obs (13,609t read) | 1,758,689t work | 99% savings
 
 ### May 7, 2026
-S75 P1 Bug Fix: Wire IdentityResolver into provider write path for "我女朋友喜欢日料" scenario (May 7 at 11:48 AM)
-S76 P1 cross-session memory identity routing bugs committed (May 7 at 12:02 PM)
-S77 **Relationship tool clarification bypass fixed in provider.py** (May 7 at 1:55 PM)
 S78 Committed P1 fix to feat/personal-assistant-memory-optimization branch (May 7 at 1:58 PM)
 ### May 8, 2026
 S79 Both P1 memory injection bugs verified fixed in production test (May 8 at 10:34 AM)
@@ -787,57 +784,61 @@ S81 E2E Tests for Dynamic Memory Injection and Semantic Recall - Hermes Personal
 ### May 9, 2026
 S82 E2E smoke tests committed for semantic memory injection (May 9 at 12:11 AM)
 S83 Tightened personal_assistant provider test assertion (May 9 at 12:13 AM)
-802 12:24a 🔴 P2 fix: config.yaml path corrected from .hermes/ to HERMES_HOME root
-803 " 🟣 P1 fix: New test_run_conversation_injects_memory_context_into_api_messages covers AIAgent.run_conversation chain
-804 12:25a 🔵 Test file now 562 lines with new AIAgent integration test added
-805 " 🔴 P2 fix: TestGenericQueryRejection assertions strengthened to verify personal memories absent
-806 " 🔵 pytest configured with -n auto requiring pytest-xdist; using scripts/run_tests.sh
-807 12:34a 🔴 personal_assistant fixture parameter bug identified
-808 " 🔴 Fixed fixture parameter and ephemeral injection assertion
-809 " 🔴 Added config loading assertion and confirmed fixture fix
-810 12:35a ✅ Committed P1/P2 test review fixes
-811 12:37a 🔴 personal_assistant_provider fixture fixed to receive temp_hermes_home
-812 12:38a 🟣 Added AIAgent auto-load test closing P2 coverage gap
-813 12:41a 🔴 Tightened personal_assistant provider test assertion
-814 10:17a 🟣 Personal Assistant Persona CLI Built with TDD
-815 " 🟣 Personal Assistant Persona CLI Spec Read
-816 10:18a 🔵 Existing Architecture for Persona CLI
-817 " 🔵 Test Infrastructure and Provider Pathway
-818 10:19a 🔵 Comprehensive Plugin Architecture Analysis
-819 " 🟣 5-Phase TDD Task Plan Created
-820 10:39a 🔵 person onboarding CLI implementation already exists
-821 " 🟣 Phase 4 retrieval integration tests for person onboarding
-822 " 🔵 Phase 4 retrieval tests reveal search failure after person_add
-823 10:40a 🔴 Fixed value_json parsing in _action_search
-824 10:41a 🔴 Enhanced content extraction to handle string vs dict content formats
-825 " 🔵 Search fix successful - 8 of 11 tests pass
-826 " 🔵 Prefetch works correctly - returns human-readable format
-827 10:42a ✅ Fixed prefetch tests to handle string format
-828 " ✅ Fixed pronoun test to use direct keyword search
-829 " 🔵 Prefetch query resolution differences discovered
-830 10:45a 🟣 Personal assistant person CLI committed with add/list/show commands
-831 " ✅ Person CLI and retrieval tests committed - 50 tests for onboarding workflow
-832 " ✅ Person CLI smoke test committed
-833 10:50a 🔵 Personal Assistant CLI has 6 P1 bugs blocking real usage
-834 " ⚖️ hermes_cli/main.py passes ArgumentParser to plugin setup_fn, not Subparsers
-835 " 🔴 Fixed CLI registration AttributeError by detecting ArgumentParser vs Subparsers
-836 10:51a 🔴 Fixed --limit CLI default from string to int type
-837 " 🔴 Fixed --dry-run not passed from CLI to provider call_args
-838 " 🔵 RELATION_CARDINALITY defined in alias_resolver.py with romantic_partner as singleton
-839 10:52a 🔴 Fixed 4 P1 bugs in provider._action_person_add
-840 " 🔴 Fixed test assertion for limit type after adding type=int to argparse
-841 " 🔴 All 6 P1 bugs verified fixed with smoke tests
-842 10:53a 🔴 Committed 6 P1 bug fixes to feat/personal-assistant-memory-optimization
-843 10:55a 🔴 dry-run creates person/aliases before returning planned operations
-844 10:56a 🔵 dry_run guard placed after create() and ensure_default_aliases_for_person() calls
-845 " 🔴 dry_run now returns planned operations before any database writes
-846 10:57a 🔴 P1 dry-run bug fixed - commits to feat/personal-assistant-memory-optimization
-S84 P1 dry-run bug fixed - commits to feat/personal-assistant-memory-optimization (May 9 at 10:57 AM)
-847 10:59a 🔴 existing-person dry-run returns relation.is_new as true even when relationship exists
-848 11:00a 🔴 Fixed dry-run relation.is_new being hardcoded to true
-849 " 🔵 Dry-run relation_type mismatch not detected in existing-person case
-850 " 🔴 Dry-run now checks relation_type match, not just person_id
-851 11:01a 🔵 Dry-run fix verified working correctly
+S84 P1 dry-run bug fixed - commits to feat/personal-assistant-memory-optimization (May 9 at 12:41 AM)
+S87 Phase 5 and Phase 6 complete - general memory system fully operational (May 9 at 10:57 AM)
+### May 11, 2026
+880 10:50a 🔵 Tests Reveal ALTER TABLE Tests Need Provider Integration
+881 11:10a 🔵 Memory query resolver uses keyword-based mode detection
+882 " 🟣 MemoryQueryResolution extended for general memory subjects
+883 11:11a ✅ query_resolver imports general_taxonomy for non-person memory routing
+884 " 🟣 Step 5 general subject resolution added to query resolver
+885 " ✅ Retriever routing now checks memory_subject_id before person subjects
+886 " 🟣 Repository supports general memory subjects via memory_subjects JOIN
+887 11:12a 🔴 memory_subjects JOIN causes test failures on missing table
+888 " 🔴 Schema compatibility guard added for memory_subjects table
+889 " 🔵 Schema guard reduced failures from 96 to 62
+890 11:13a 🔵 memory_subject_id column missing from memory_streams schema
+891 " 🔵 current_memory_versions view missing memory_subject_id in SELECT
+892 " 🟣 Migration 006 adds memory_subject_id to current_memory_versions view
+893 11:14a 🟣 Provider calls new view column migration during schema init
+894 11:38a 🔴 Fixed NOT NULL constraint on subject_person_id for general memories
+895 " 🔴 Fixed test fixture access pattern for person memory regression test
+896 " 🔴 Fixed workflow memory test query to match stored content
+897 " 🟣 Phase 6 integration smoke tests for general memory complete
+898 " 🔵 4 unit tests fail in test_personal_assistant_general_memory_write.py
+899 11:39a 🔴 Fixed _get_or_create_general_stream to use _get_or_create_primary_person
+900 " 🟣 Phase 5 and Phase 6 complete - all 626 tests pass
+901 " 🟣 Phase 5 and Phase 6 complete - general memory system fully operational
+S88 All 16 phases of general memory subject system completed; 746/746 memory tests pass (May 11 at 11:39 AM)
+902 11:40a 🔵 FTS5 search index architecture for memory streams
+903 " 🔵 FTS5 index rebuild pulls from current_memory_versions view with person aliases
+904 11:41a ✅ FTS person_text extended with subject_kind and subject_key for non-person memories
+905 " 🔄 rebuild_all() queries updated with subject_kind/subject_key and LEFT JOIN persons
+906 " 🔴 Tests failing: current_memory_versions view lacks subject_kind/subject_key columns
+907 11:42a ✅ Test conn fixture updated to run migrations 003, 005, 006 and ALTER TABLE for subject_kind
+908 11:44a 🔵 subject_key is in memory_subjects table, not memory_streams
+909 11:46a 🔴 Migration 006 updated: current_memory_versions now LEFT JOINs memory_subjects to expose subject_key
+910 " 🔴 All 25 FTS search index tests pass after migration fix
+911 " ✅ General memory and integration tests: 31/31 pass
+912 " ✅ Personal assistant provider tests: 30/30 pass
+913 " ✅ Retriever test conn fixture updated with same migrations and ALTER TABLE
+914 11:47a 🔴 All 19 retriever tests pass after conn fixture migration fix
+915 " 🔴 Full memory plugin test suite: 746/746 pass
+916 " 🔴 provider.py _ensure_general_memory_view_columns also missing subject_key LEFT JOIN
+917 11:48a 🔴 provider.py inline migration updated with LEFT JOIN for subject_key
+918 " 🟣 All 16 phases of general memory subject system completed; 746/746 memory tests pass
+919 11:56a 🔴 P1: category_code parameter ignored in _action_add
+920 " 🔵 Code review found 5 bugs in general memory system
+921 " 🔴 P1: _action_search also needs category_code support
+922 11:57a 🔴 P1: _action_search category_code fix applied
+923 " 🔴 Stale normalization block in _action_search after or-fallback refactor
+924 12:07p 🔴 3 P1 bugs in general memory write/query/learning for hermes-agent personal assistant
+925 " 🔵 Priority 4 project key fallback skips Chinese words but not tool names
+926 " 🔴 P1-3 fixed: removed arbitrary token fallback in _derive_project_key
+927 12:08p 🔴 P1-1 fixed: default aliases added for general subjects in provider.py
+928 12:09p 🔴 P1-2 fixed: reordered sync_turn to extract general facts before person facts
+929 12:10p 🔴 All 3 P1 review bugs fixed and committed in single session
+S89 All 3 P1 review bugs fixed and committed in single session (May 11 at 12:10 PM)
 
-Access 1332k tokens of past work via get_observations([IDs]) or mem-search skill.
+Access 1759k tokens of past work via get_observations([IDs]) or mem-search skill.
 </claude-mem-context>

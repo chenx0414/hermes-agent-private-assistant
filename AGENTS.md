@@ -762,3 +762,82 @@ not the specific names.
 
 Reviewers should reject new change-detector tests; authors should convert
 them into invariants before re-requesting review.
+
+
+<claude-mem-context>
+# Memory Context
+
+# [hermes-agent] recent context, 2026-05-11 10:35am GMT+8
+
+Legend: 🎯session 🔴bugfix 🟣feature 🔄refactor ✅change 🔵discovery ⚖️decision
+Format: ID TIME TYPE TITLE
+Fetch details: get_observations([IDs]) | Search: mem-search skill
+
+Stats: 50 obs (13,176t read) | 1,331,704t work | 99% savings
+
+### May 7, 2026
+S75 P1 Bug Fix: Wire IdentityResolver into provider write path for "我女朋友喜欢日料" scenario (May 7 at 11:48 AM)
+S76 P1 cross-session memory identity routing bugs committed (May 7 at 12:02 PM)
+S77 **Relationship tool clarification bypass fixed in provider.py** (May 7 at 1:55 PM)
+S78 Committed P1 fix to feat/personal-assistant-memory-optimization branch (May 7 at 1:58 PM)
+### May 8, 2026
+S79 Both P1 memory injection bugs verified fixed in production test (May 8 at 10:34 AM)
+S80 P2 memory injection fix complete - all 51 injection tests and 500 memory tests pass (May 8 at 11:56 AM)
+S81 E2E Tests for Dynamic Memory Injection and Semantic Recall - Hermes PersonalAssistant (May 8 at 1:28 PM)
+### May 9, 2026
+S82 E2E smoke tests committed for semantic memory injection (May 9 at 12:11 AM)
+S83 Tightened personal_assistant provider test assertion (May 9 at 12:13 AM)
+802 12:24a 🔴 P2 fix: config.yaml path corrected from .hermes/ to HERMES_HOME root
+803 " 🟣 P1 fix: New test_run_conversation_injects_memory_context_into_api_messages covers AIAgent.run_conversation chain
+804 12:25a 🔵 Test file now 562 lines with new AIAgent integration test added
+805 " 🔴 P2 fix: TestGenericQueryRejection assertions strengthened to verify personal memories absent
+806 " 🔵 pytest configured with -n auto requiring pytest-xdist; using scripts/run_tests.sh
+807 12:34a 🔴 personal_assistant fixture parameter bug identified
+808 " 🔴 Fixed fixture parameter and ephemeral injection assertion
+809 " 🔴 Added config loading assertion and confirmed fixture fix
+810 12:35a ✅ Committed P1/P2 test review fixes
+811 12:37a 🔴 personal_assistant_provider fixture fixed to receive temp_hermes_home
+812 12:38a 🟣 Added AIAgent auto-load test closing P2 coverage gap
+813 12:41a 🔴 Tightened personal_assistant provider test assertion
+814 10:17a 🟣 Personal Assistant Persona CLI Built with TDD
+815 " 🟣 Personal Assistant Persona CLI Spec Read
+816 10:18a 🔵 Existing Architecture for Persona CLI
+817 " 🔵 Test Infrastructure and Provider Pathway
+818 10:19a 🔵 Comprehensive Plugin Architecture Analysis
+819 " 🟣 5-Phase TDD Task Plan Created
+820 10:39a 🔵 person onboarding CLI implementation already exists
+821 " 🟣 Phase 4 retrieval integration tests for person onboarding
+822 " 🔵 Phase 4 retrieval tests reveal search failure after person_add
+823 10:40a 🔴 Fixed value_json parsing in _action_search
+824 10:41a 🔴 Enhanced content extraction to handle string vs dict content formats
+825 " 🔵 Search fix successful - 8 of 11 tests pass
+826 " 🔵 Prefetch works correctly - returns human-readable format
+827 10:42a ✅ Fixed prefetch tests to handle string format
+828 " ✅ Fixed pronoun test to use direct keyword search
+829 " 🔵 Prefetch query resolution differences discovered
+830 10:45a 🟣 Personal assistant person CLI committed with add/list/show commands
+831 " ✅ Person CLI and retrieval tests committed - 50 tests for onboarding workflow
+832 " ✅ Person CLI smoke test committed
+833 10:50a 🔵 Personal Assistant CLI has 6 P1 bugs blocking real usage
+834 " ⚖️ hermes_cli/main.py passes ArgumentParser to plugin setup_fn, not Subparsers
+835 " 🔴 Fixed CLI registration AttributeError by detecting ArgumentParser vs Subparsers
+836 10:51a 🔴 Fixed --limit CLI default from string to int type
+837 " 🔴 Fixed --dry-run not passed from CLI to provider call_args
+838 " 🔵 RELATION_CARDINALITY defined in alias_resolver.py with romantic_partner as singleton
+839 10:52a 🔴 Fixed 4 P1 bugs in provider._action_person_add
+840 " 🔴 Fixed test assertion for limit type after adding type=int to argparse
+841 " 🔴 All 6 P1 bugs verified fixed with smoke tests
+842 10:53a 🔴 Committed 6 P1 bug fixes to feat/personal-assistant-memory-optimization
+843 10:55a 🔴 dry-run creates person/aliases before returning planned operations
+844 10:56a 🔵 dry_run guard placed after create() and ensure_default_aliases_for_person() calls
+845 " 🔴 dry_run now returns planned operations before any database writes
+846 10:57a 🔴 P1 dry-run bug fixed - commits to feat/personal-assistant-memory-optimization
+S84 P1 dry-run bug fixed - commits to feat/personal-assistant-memory-optimization (May 9 at 10:57 AM)
+847 10:59a 🔴 existing-person dry-run returns relation.is_new as true even when relationship exists
+848 11:00a 🔴 Fixed dry-run relation.is_new being hardcoded to true
+849 " 🔵 Dry-run relation_type mismatch not detected in existing-person case
+850 " 🔴 Dry-run now checks relation_type match, not just person_id
+851 11:01a 🔵 Dry-run fix verified working correctly
+
+Access 1332k tokens of past work via get_observations([IDs]) or mem-search skill.
+</claude-mem-context>

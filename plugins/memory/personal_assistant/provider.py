@@ -909,14 +909,19 @@ class PersonalAssistantProvider(MemoryProvider):
         """Get or create a memory stream for a general (non-person) memory.
 
         For general memories, the stream is identified by stream_key rather than
-        subject_person_id + category_code.
+        subject_person_id + category_code. We use the primary person as a
+        placeholder for subject_person_id since it has a NOT NULL constraint.
         """
         category_id = self._get_category_id(category_code)
+
+        # Get primary person as placeholder for subject_person_id
+        primary_person = self._get_or_create_primary_person(self._session_id)
+        placeholder_person_id = primary_person["id"]
 
         # Check if stream exists for this stream_key
         streams = self._stream_repo.get_current_memories(
             owner_user_id=owner_user_id,
-            subject_person_id=None,  # General memories have no person
+            subject_person_id=placeholder_person_id,
             category_code=category_code,
         )
         # Filter by stream_key for general memories
@@ -927,7 +932,7 @@ class PersonalAssistantProvider(MemoryProvider):
         # Create new stream
         return self._stream_repo.create(
             owner_user_id=owner_user_id,
-            subject_person_id=None,  # General memories have no person
+            subject_person_id=placeholder_person_id,  # Placeholder for NOT NULL constraint
             memory_subject_id=memory_subject_id,
             category_id=category_id,
             stream_key=stream_key,

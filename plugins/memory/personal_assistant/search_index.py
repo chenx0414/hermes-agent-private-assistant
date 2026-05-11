@@ -296,6 +296,7 @@ class MemorySearchIndexRepository:
 
         # person_text: subject + related names + aliases
         # Per spec section 11.5: person_text includes active aliases for recall
+        # Also includes general subject info (subject_kind, subject_key) for non-person memories
         person_parts: list[str] = []
         if row.get("subject_display_name"):
             person_parts.append(row["subject_display_name"])
@@ -311,6 +312,11 @@ class MemorySearchIndexRepository:
         # Include active alias norms for related person
         if row.get("related_alias_text"):
             person_parts.append(row["related_alias_text"])
+        # Include general subject info for non-person memories
+        if row.get("subject_kind"):
+            person_parts.append(row["subject_kind"])
+        if row.get("subject_key"):
+            person_parts.append(row["subject_key"])
         person_text = " ".join(person_parts)
 
         # relation_text
@@ -424,6 +430,8 @@ class MemorySearchIndexRepository:
                     m.recorded_at,
                     m.valid_from,
                     m.category_id,
+                    m.subject_kind,
+                    m.subject_key,
                     sp.display_name AS subject_display_name,
                     sp.nickname AS subject_nickname,
                     rp.display_name AS related_display_name,
@@ -432,7 +440,7 @@ class MemorySearchIndexRepository:
                     c.name AS category_name
                     {alias_subqueries}
                 FROM current_memory_versions m
-                JOIN persons sp ON sp.id = m.subject_person_id
+                LEFT JOIN persons sp ON sp.id = m.subject_person_id
                 LEFT JOIN persons rp ON rp.id = m.related_person_id
                 JOIN memory_categories c ON c.id = m.category_id
                 WHERE m.owner_user_id = ?
@@ -454,6 +462,8 @@ class MemorySearchIndexRepository:
                     m.recorded_at,
                     m.valid_from,
                     m.category_id,
+                    m.subject_kind,
+                    m.subject_key,
                     sp.display_name AS subject_display_name,
                     sp.nickname AS subject_nickname,
                     rp.display_name AS related_display_name,
@@ -462,7 +472,7 @@ class MemorySearchIndexRepository:
                     c.name AS category_name
                     {alias_subqueries}
                 FROM current_memory_versions m
-                JOIN persons sp ON sp.id = m.subject_person_id
+                LEFT JOIN persons sp ON sp.id = m.subject_person_id
                 LEFT JOIN persons rp ON rp.id = m.related_person_id
                 JOIN memory_categories c ON c.id = m.category_id
                 """

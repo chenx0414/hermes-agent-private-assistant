@@ -337,6 +337,7 @@ class PersonalAssistantProvider(MemoryProvider):
                     s.sensitivity,
                     s.memory_subject_id,
                     s.subject_kind,
+                    ms.subject_key,
                     v.id AS version_id,
                     v.version_no,
                     v.valid_from,
@@ -351,6 +352,7 @@ class PersonalAssistantProvider(MemoryProvider):
                     v.source_ref
                 FROM memory_streams s
                 JOIN memory_versions v ON v.stream_id = s.id
+                LEFT JOIN memory_subjects ms ON ms.id = s.memory_subject_id
                 WHERE
                     s.status = 'active'
                     AND v.valid_to IS NULL

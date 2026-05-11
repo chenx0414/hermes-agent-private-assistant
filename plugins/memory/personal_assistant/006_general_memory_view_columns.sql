@@ -5,13 +5,11 @@
 -- This migration updates the current_memory_versions view to include
 -- columns needed for general memory subject queries.
 
--- Recreate current_memory_versions view with new columns
--- Note: SQLite doesn't support ALTER VIEW, so we drop and recreate
-
 -- Drop existing view
 DROP VIEW IF EXISTS current_memory_versions;
 
 -- Create view with memory_subject_id and subject_kind
+-- LEFT JOIN memory_subjects to get subject_key for general memories
 CREATE VIEW IF NOT EXISTS current_memory_versions AS
 SELECT
     s.id AS stream_id,
@@ -27,6 +25,7 @@ SELECT
     s.sensitivity,
     s.memory_subject_id,
     s.subject_kind,
+    ms.subject_key,
     v.id AS version_id,
     v.version_no,
     v.valid_from,
@@ -41,6 +40,7 @@ SELECT
     v.source_ref
 FROM memory_streams s
 JOIN memory_versions v ON v.stream_id = s.id
+LEFT JOIN memory_subjects ms ON ms.id = s.memory_subject_id
 WHERE
     s.status = 'active'
     AND v.valid_to IS NULL

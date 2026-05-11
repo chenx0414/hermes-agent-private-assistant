@@ -31,7 +31,35 @@ def conn(db_path):
         / "personal_assistant"
         / "001_init_memory_schema.sql"
     )
+    migration_003 = (
+        Path(__file__).parent.parent.parent.parent
+        / "plugins"
+        / "memory"
+        / "personal_assistant"
+        / "003_person_aliases.sql"
+    )
+    migration_005 = (
+        Path(__file__).parent.parent.parent.parent
+        / "plugins"
+        / "memory"
+        / "personal_assistant"
+        / "005_general_memory_subjects.sql"
+    )
+    migration_006 = (
+        Path(__file__).parent.parent.parent.parent
+        / "plugins"
+        / "memory"
+        / "personal_assistant"
+        / "006_general_memory_view_columns.sql"
+    )
     conn.executescript(schema_path.read_text())
+    conn.executescript(migration_003.read_text())
+    conn.executescript(migration_005.read_text())
+    conn.executescript(migration_006.read_text())
+    # Add new columns to memory_streams table
+    conn.execute("ALTER TABLE memory_streams ADD COLUMN subject_kind TEXT NOT NULL DEFAULT 'person'")
+    conn.execute("ALTER TABLE memory_streams ADD COLUMN memory_subject_id INTEGER")
+    conn.execute("ALTER TABLE memory_streams ADD COLUMN context_json TEXT NOT NULL DEFAULT '{}'")
     conn.commit()
     yield conn
     conn.close()

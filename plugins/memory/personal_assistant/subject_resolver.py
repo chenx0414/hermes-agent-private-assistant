@@ -56,6 +56,49 @@ RESOURCE_PATTERNS = (
 )
 
 
+def _extract_alias_candidate_phrases(text: str) -> list[str]:
+    """Extract phrases for alias matching, handling CJK+ASCII concatenation.
+
+    Chinese queries often write project names with CJK chars concatenated to ASCII:
+    - "这个repo" (这个 + repo) should match alias "这个repo"
+    - "hermes-agent项目" should match alias "hermes-agent"
+    This extracts these concatenated segments as candidate phrases.
+    """
+    phrases: list[str] = []
+    # Pattern: CJK chars followed by ASCII alphanumeric (like "这个repo")
+    # Extract both the concatenated form and the separated form
+    cjk_ascii_pattern = re.compile(r"([一-鿿]+[a-zA-Z0-9_-]+|[a-zA-Z0-9_-]+[一-鿿]+)")
+    for m in cjk_ascii_pattern.finditer(text):
+        full = m.group(1)
+        # Split CJK and ASCII parts
+        cjk_part = ""
+        ascii_part = ""
+        for char in full:
+            if "一" <= char <= "鿿":
+                cjk_part += char
+            else:
+                ascii_part += char
+        # Add full concatenated
+        phrases.append(full)
+        # Add CJK part alone
+        if cjk_part:
+            phrases.append(cjk_part)
+        # Add ASCII part alone
+        if ascii_part:
+            phrases.append(ascii_part)
+    return phrases
+
+
+def _subject_to_candidate(subject_record: dict) -> dict:
+    """Convert a subject record to a candidate dict for clarification."""
+    return {
+        "memory_subject_id": subject_record.get("memory_subject_id"),
+        "subject_type": subject_record.get("subject_type"),
+        "subject_key": subject_record.get("subject_key"),
+        "display_name": subject_record.get("display_name"),
+    }
+
+
 @dataclass(frozen=True)
 class MemorySubjectResolution:
     """Result of resolving a general memory subject.
@@ -86,6 +129,7 @@ class MemorySubjectResolution:
     confidence: float
     needs_clarification: bool = False
     clarification_prompt: str | None = None
+    candidates: tuple[dict, ...] = ()
     reasons: tuple[str, ...] = ()
 
 
@@ -289,35 +333,67 @@ class MemorySubjectResolver:
 
         # Try to resolve aliases
         if not subject_type:
+            # Extract candidate phrases: whitespace tokens AND CJK-concatenated segments
+            # This handles both "这个 repo" (spaced) and "这个repo" (concatenated)
+            candidate_phrases = _extract_alias_candidate_phrases(query)
             # Try longer phrases first, then fall back to individual words
             words = query.split()
-            # Try combinations from longest to shortest
+            candidate_phrases_set: set[str] = set()
+            # Add whitespace-based phrases
             for length in range(len(words), 0, -1):
                 for i in range(len(words) - length + 1):
                     phrase = " ".join(words[i:i + length])
-                    resolved = self._alias_repo.resolve(owner_user_id, phrase)
-                    if resolved:
-                        # Found an alias
-                        rec = resolved[0]
-                        memory_subject_id = rec["memory_subject_id"]
-                        subject_type = rec["subject_type"]
-                        subject_key = rec["subject_key"]
-                        display_name = rec["display_name"]
-                        aliases = tuple(a["alias"] for a in self._alias_repo.list_aliases(owner_user_id, memory_subject_id))
-                        confidence = rec["confidence"]
-                        reasons.append(f"Resolved alias '{phrase}' to {subject_key}")
+                    candidate_phrases_set.add(phrase)
+            # Add CJK-aware phrases
+            for phrase in candidate_phrases:
+                candidate_phrases_set.add(phrase)
+
+            for phrase in sorted(candidate_phrases_set, key=len, reverse=True):
+                resolved = self._alias_repo.resolve(owner_user_id, phrase)
+                if resolved:
+                    # Handle ambiguous aliases
+                    if len(resolved) > 1:
+                        # Multiple subjects match this alias - detect ambiguity
+                        reasons.append(f"Ambiguous alias '{phrase}': {len(resolved)} subjects match")
                         return MemorySubjectResolution(
-                            subject_kind=subject_type,
-                            memory_subject_id=memory_subject_id,
-                            subject_type=subject_type,
-                            subject_key=subject_key,
-                            display_name=display_name,
-                            aliases=aliases,
+                            subject_kind="general",
+                            memory_subject_id=None,
+                            subject_type=None,
+                            subject_key=None,
+                            display_name=None,
+                            aliases=(),
                             category_code=None,
-                            stream_key_hint=build_stream_key(subject_type, subject_key, ""),
-                            confidence=confidence,
+                            stream_key_hint=None,
+                            confidence=0.0,
+                            needs_clarification=True,
+                            clarification_prompt=f"Which project? Multiple matches: {', '.join(r['subject_key'] for r in resolved)}",
+                            candidates=[
+                                _subject_to_candidate(r) for r in resolved
+                            ],
                             reasons=tuple(reasons),
                         )
+                    # Found an alias
+                    rec = resolved[0]
+                    memory_subject_id = rec["memory_subject_id"]
+                    subject_type = rec["subject_type"]
+                    subject_key = rec["subject_key"]
+                    display_name = rec["display_name"]
+                    aliases = tuple(a["alias"] for a in self._alias_repo.list_aliases(owner_user_id, memory_subject_id))
+                    confidence = rec["confidence"]
+                    reasons.append(f"Resolved alias '{phrase}' to {subject_key}")
+                    return MemorySubjectResolution(
+                        subject_kind=subject_type,
+                        memory_subject_id=memory_subject_id,
+                        subject_type=subject_type,
+                        subject_key=subject_key,
+                        display_name=display_name,
+                        aliases=aliases,
+                        category_code=None,
+                        stream_key_hint=build_stream_key(subject_type, subject_key, ""),
+                        confidence=confidence,
+                        needs_clarification=False,
+                        reasons=tuple(reasons),
+                    )
 
         # Detect from patterns
         if not subject_type:

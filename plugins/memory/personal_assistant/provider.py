@@ -836,8 +836,18 @@ class PersonalAssistantProvider(MemoryProvider):
             )
             memory_subject_id = subject["id"]
 
-            # Add aliases if provided
-            subject_aliases = extracted_fact.get("subject_aliases", []) if extracted_fact else []
+            # Add aliases: explicit + default
+            subject_aliases = list(extracted_fact.get("subject_aliases", [])) if extracted_fact else []
+            # Default aliases for project/tool subjects
+            if resolution.subject_type in ("project", "tool", "environment", "workflow"):
+                # Subject key and display name are always aliases
+                if resolution.subject_key:
+                    subject_aliases.append(resolution.subject_key)
+                if resolution.display_name:
+                    subject_aliases.append(resolution.display_name)
+                # Common project reference phrases
+                if resolution.subject_type == "project":
+                    subject_aliases.extend(["当前项目", "当前repo", "这个项目", "这个repo"])
             for alias in subject_aliases:
                 self._subject_resolver.add_alias(
                     owner_user_id=user["id"],
@@ -1251,33 +1261,8 @@ class PersonalAssistantProvider(MemoryProvider):
 
         user_id = session_id or self._session_id
 
-        # Extract person facts from user message
-        facts = extract_facts_from_text(user_content, self._turn_count, self._locale)
-        for fact_data in facts:
-            # learning module returns category_code as string (e.g., "interest")
-            category_code = fact_data["category"]
-
-            result = self._save_fact_via_repositories(
-                content=fact_data["content"],
-                category_code=category_code,
-                tags=fact_data["tags"],
-                trust_score=fact_data["trust_score"],
-                source_turn=fact_data["source_turn"],
-                user_id=user_id,
-                input_text=user_content,
-                extracted_fact=fact_data,
-            )
-
-            if result.get("needs_clarification"):
-                logger.debug(
-                    "Skipping unresolved other-person memory: %s",
-                    result["clarification_prompt"],
-                )
-
-        if facts:
-            logger.debug("Extracted %d facts from turn %d", len(facts), self._turn_count)
-
-        # Extract general memory facts (project_convention, tool_habit, environment_config, workflow_preference)
+        # Extract general memory facts first (project_convention, tool_habit, etc.)
+        # These are more specific and should take precedence over generic person facts
         general_facts = extract_general_facts(user_content, self._turn_count)
         for fact_data in general_facts:
             # Build content dict from extracted fact
@@ -1308,6 +1293,33 @@ class PersonalAssistantProvider(MemoryProvider):
 
         if general_facts:
             logger.debug("Extracted %d general facts from turn %d", len(general_facts), self._turn_count)
+
+        # Extract person facts only if no general facts were extracted
+        # This avoids duplicate Owner/habit entries for sentences already handled by general learning
+        if not general_facts:
+            facts = extract_facts_from_text(user_content, self._turn_count, self._locale)
+            for fact_data in facts:
+                category_code = fact_data["category"]
+
+                result = self._save_fact_via_repositories(
+                    content=fact_data["content"],
+                    category_code=category_code,
+                    tags=fact_data["tags"],
+                    trust_score=fact_data["trust_score"],
+                    source_turn=fact_data["source_turn"],
+                    user_id=user_id,
+                    input_text=user_content,
+                    extracted_fact=fact_data,
+                )
+
+                if result.get("needs_clarification"):
+                    logger.debug(
+                        "Skipping unresolved other-person memory: %s",
+                        result["clarification_prompt"],
+                    )
+
+            if facts:
+                logger.debug("Extracted %d facts from turn %d", len(facts), self._turn_count)
 
     def get_tool_schemas(self) -> list[dict[str, Any]]:
         """Return tool schemas in bilingual format."""

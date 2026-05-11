@@ -320,13 +320,8 @@ def _derive_project_key(content: str, full_text: str) -> str:
         if first_dir and first_dir not in ["~", "$", ".", ".."]:
             return first_dir.lower()
 
-    # Priority 4: Generic alphanumeric identifiers (avoid too short or common words)
-    generic_pattern = re.compile(r"\b([a-zA-Z][a-zA-Z0-9_-]{2,18})\b")
-    for m in generic_pattern.finditer(combined):
-        key = m.group(1).lower()
-        # Skip common Chinese words and tool names
-        if key not in ["一般", "通常", "这个", "什么", "应该", "必须", "需要", "脚本"]:
-            return key
-
+    # Priority 4: Only use project-like identifiers (hyphens, underscores suggest project names)
+    # Do NOT fall back to arbitrary tokens - that picks tool names like "pnpm"
+    # If no explicit project context found, fall back to "general"
     return "general"
 

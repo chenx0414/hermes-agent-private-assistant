@@ -285,3 +285,135 @@ class TestMemoryQueryResolutionFields:
         if resolution.memory_subject_id is not None:
             assert resolution.subject_kind == "environment"
             assert resolution.subject_key == "hermes.home"
+
+
+class TestCurrentProjectResolution:
+    """Test that "这个 repo" / "当前项目" resolves to current project."""
+
+    def test_current_project_reference_with_workspace_path(self, conn, init_schema, owner):
+        """Query like "这个 repo 怎么跑测试" resolves to project from workspace_path."""
+        subject_repo = MemorySubjectRepository(conn)
+        subject = subject_repo.get_or_create(
+            owner_user_id=owner["id"],
+            subject_type="project",
+            subject_key="hermes-agent",
+            display_name="Hermes Agent",
+        )
+
+        resolver = MemoryQueryResolver(conn)
+        resolution = resolver.resolve(
+            owner_user_id=owner["id"],
+            query="这个 repo 怎么跑测试",
+            scope="auto",
+            workspace_path="/Users/xzc/hermes-agent",
+        )
+
+        assert resolution.subject_kind == "project", (
+            f"Expected subject_kind='project', got {resolution.subject_kind!r},"
+            f" reasons={resolution.reasons}"
+        )
+        assert resolution.subject_key == "hermes-agent", (
+            f"Expected subject_key='hermes-agent', got {resolution.subject_key!r}"
+        )
+        assert resolution.memory_subject_id is not None
+
+    def test_current_project_with_workspace_path_no_hermes_in_text(self, conn, init_schema, owner):
+        """Workspace path resolves current project even when query doesn't mention 'hermes'."""
+        subject_repo = MemorySubjectRepository(conn)
+        subject = subject_repo.get_or_create(
+            owner_user_id=owner["id"],
+            subject_type="project",
+            subject_key="my-project",
+            display_name="My Project",
+        )
+
+        resolver = MemoryQueryResolver(conn)
+        resolution = resolver.resolve(
+            owner_user_id=owner["id"],
+            query="当前项目有什么开发规范",
+            scope="auto",
+            workspace_path="/home/user/projects/my-project",
+        )
+
+        assert resolution.subject_kind == "project", (
+            f"Expected subject_kind='project', got {resolution.subject_kind!r}"
+        )
+        assert resolution.subject_key == "my-project"
+        assert resolution.memory_subject_id is not None
+
+
+class TestGeneralSubjectAmbiguityClarification:
+    """Test that ambiguous general subject aliases produce clarification."""
+
+    def test_ambiguous_alias_returns_clarification(self, conn, init_schema, owner):
+        """When multiple subjects share an alias, resolver returns needs_clarification."""
+        subject_repo = MemorySubjectRepository(conn)
+        alias_repo = MemorySubjectAliasRepository(conn)
+
+        app1 = subject_repo.get_or_create(
+            owner_user_id=owner["id"],
+            subject_type="project",
+            subject_key="app-a",
+            display_name="Project A",
+        )
+        app2 = subject_repo.get_or_create(
+            owner_user_id=owner["id"],
+            subject_type="project",
+            subject_key="app-b",
+            display_name="Project B",
+        )
+        alias_repo.create(owner["id"], app1["id"], "shared", "manual")
+        alias_repo.create(owner["id"], app2["id"], "shared", "manual")
+
+        # Resolve query with ambiguous alias
+        resolver = MemoryQueryResolver(conn)
+        resolution = resolver.resolve(
+            owner_user_id=owner["id"],
+            query="shared 怎么测试",
+            scope="auto",
+        )
+
+        assert resolution.needs_clarification is True, (
+            f"Expected needs_clarification=True when alias is ambiguous,"
+            f" got {resolution.needs_clarification!r}, reasons={resolution.reasons}"
+        )
+        assert resolution.clarification_prompt is not None
+        assert len(resolution.candidates) == 2, (
+            f"Expected 2 candidates, got {len(resolution.candidates)}: {resolution.candidates}"
+        )
+
+    def test_ambiguous_alias_candidates_are_dicts(self, conn, init_schema, owner):
+        """Candidates for general subject ambiguity should be serializable dicts."""
+        subject_repo = MemorySubjectRepository(conn)
+        alias_repo = MemorySubjectAliasRepository(conn)
+
+        app1 = subject_repo.get_or_create(
+            owner_user_id=owner["id"],
+            subject_type="project",
+            subject_key="proj-x",
+            display_name="Project X",
+        )
+        app2 = subject_repo.get_or_create(
+            owner_user_id=owner["id"],
+            subject_type="project",
+            subject_key="proj-y",
+            display_name="Project Y",
+        )
+        alias_repo.create(owner["id"], app1["id"], "project", "manual")
+        alias_repo.create(owner["id"], app2["id"], "project", "manual")
+
+        resolver = MemoryQueryResolver(conn)
+        resolution = resolver.resolve(
+            owner_user_id=owner["id"],
+            query="project 怎么跑测试",
+            scope="auto",
+        )
+
+        assert resolution.needs_clarification is True
+        for c in resolution.candidates:
+            assert "memory_subject_id" in c or "id" in c, (
+                f"Candidate missing subject id: {c}"
+            )
+            assert "display_name" in c, (
+                f"Candidate missing display_name: {c}"
+            )

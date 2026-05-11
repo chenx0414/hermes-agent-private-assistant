@@ -1577,6 +1577,7 @@ class PersonalAssistantProvider(MemoryProvider):
         stream_id = args.get("stream_id")
         limit = args.get("limit", 20)
         relation = args.get("relation")
+        workspace_path = args.get("workspace_path")
 
         # Get or create owner user
         user = self._get_or_create_user(self._session_id)
@@ -1613,18 +1614,31 @@ class PersonalAssistantProvider(MemoryProvider):
             category_code=category_code,
             person_name=person_name,
             include_history=include_history,
+            workspace_path=workspace_path,
         )
 
         # Handle ambiguous alias resolution
         if resolution.needs_clarification:
+            serialized_candidates = []
+            for c in resolution.candidates:
+                if isinstance(c, dict):
+                    serialized_candidates.append({
+                        "id": c.get("memory_subject_id", c.get("id")),
+                        "display_name": c.get("display_name", ""),
+                        "subject_key": c.get("subject_key"),
+                        "subject_type": c.get("subject_type"),
+                    })
+                else:
+                    # Person AliasCandidate object
+                    serialized_candidates.append({
+                        "id": c.person_id,
+                        "display_name": c.display_name,
+                    })
             return json.dumps({
                 "success": False,
                 "needs_clarification": True,
                 "clarification_prompt": resolution.clarification_prompt,
-                "candidates": [
-                    {"id": c.person_id, "display_name": c.display_name}
-                    for c in resolution.candidates
-                ] if resolution.candidates else [],
+                "candidates": serialized_candidates,
             })
 
         # Search using MemoryRetriever

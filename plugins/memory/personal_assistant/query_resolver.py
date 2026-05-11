@@ -151,6 +151,7 @@ class MemoryQueryResolver:
         category_code: str | None = None,
         person_name: str | None = None,
         include_history: bool | None = None,
+        workspace_path: str | None = None,
     ) -> MemoryQueryResolution:
         """Resolve a user query into structured search parameters.
 
@@ -351,6 +352,7 @@ class MemoryQueryResolver:
                 owner_user_id=owner_user_id,
                 query=query,
                 explicit_subject_type=category_code and CATEGORY_TO_SUBJECT_TYPE.get(category_code),
+                workspace_path=workspace_path,
             )
 
             if subject_resolution and subject_resolution.memory_subject_id is not None:
@@ -358,6 +360,11 @@ class MemoryQueryResolver:
                 resolved_memory_subject_id = subject_resolution.memory_subject_id
                 resolved_subject_key = subject_resolution.subject_key
                 reasons.append(f"general subject resolved: {subject_resolution.subject_kind}/{subject_resolution.subject_key}")
+            elif subject_resolution and subject_resolution.needs_clarification:
+                needs_clarification = True
+                clarification_prompt = subject_resolution.clarification_prompt
+                candidates = list(subject_resolution.candidates)
+                reasons.append(f"general subject ambiguous: {len(candidates)} candidates")
 
         return MemoryQueryResolution(
             original_query=query,

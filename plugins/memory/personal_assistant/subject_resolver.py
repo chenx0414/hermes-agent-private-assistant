@@ -272,6 +272,7 @@ class MemorySubjectResolver:
         query: str,
         explicit_subject_type: str | None = None,
         explicit_subject_name: str | None = None,
+        workspace_path: str | None = None,
     ) -> MemorySubjectResolution:
         """Resolve subject for querying memories.
 
@@ -395,6 +396,33 @@ class MemorySubjectResolver:
                         reasons=tuple(reasons),
                     )
 
+        # Check for "这个 repo" / "当前项目" patterns with workspace_path context
+        if self._is_current_project_reference(query):
+            detected_key = self._detect_current_project_key(query, workspace_path)
+            if detected_key:
+                key_norm = normalize_subject_key(detected_key)
+                if subject_type is None:
+                    subject_type = "project"
+                existing = self._subject_repo.find_by_key(owner_user_id, subject_type, key_norm)
+                if existing:
+                    memory_subject_id = existing["id"]
+                    display_name = existing.get("display_name", display_name)
+                    aliases = tuple(a["alias"] for a in self._alias_repo.list_aliases(owner_user_id, memory_subject_id))
+                    confidence = existing.get("confidence", 0.8)
+                    reasons.append(f"Resolved current project from workspace: {key_norm}")
+                    return MemorySubjectResolution(
+                        subject_kind=subject_type,
+                        memory_subject_id=memory_subject_id,
+                        subject_type=subject_type,
+                        subject_key=existing["subject_key"],
+                        display_name=existing["display_name"],
+                        aliases=aliases,
+                        category_code=None,
+                        stream_key_hint=build_stream_key(subject_type, existing["subject_key"], ""),
+                        confidence=confidence,
+                        reasons=tuple(reasons),
+                    )
+
         # Detect from patterns
         if not subject_type:
             detected = self._detect_subject_type(query)
@@ -485,14 +513,25 @@ class MemorySubjectResolver:
         )
         return any(p in text_lower for p in current_patterns)
 
-    def _detect_current_project_key(self, text: str) -> str | None:
-        """Detect the project key for current project references."""
-        # For now, try to detect from common project names
+    def _detect_current_project_key(self, text: str, workspace_path: str | None = None) -> str | None:
+        """Detect the project key for current project references.
+
+        Priority:
+        1. workspace_path last component (if provided)
+        2. Text mention of "hermes"
+        """
+        # Use workspace_path to derive project name
+        if workspace_path:
+            path = workspace_path.rstrip("/").rstrip("\\")
+            parts = [p for p in path.replace("\\", "/").split("/") if p]
+            if parts:
+                project_name = parts[-1]
+                if project_name and project_name not in (".", "..", "~"):
+                    return project_name
+
         text_lower = text.lower()
         if "hermes" in text_lower:
             return "hermes-agent"
-        # Could also try to detect from git remote or directory name
-        # but that would require access to git/environment context
         return None
 
     def get_or_create_subject(

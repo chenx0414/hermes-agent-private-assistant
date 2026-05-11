@@ -150,6 +150,64 @@ def mock_result_emma_project():
 
 
 @pytest.fixture
+def mock_result_general_project():
+    """Provide a mock MemorySearchResult for a general (non-person) memory - project."""
+    return MemorySearchResult(
+        stream_id=10,
+        version_id=10,
+        subject_person_id=0,  # 0 indicates general subject
+        subject_display_name="Hermes Agent",
+        related_person_id=None,
+        related_display_name=None,
+        category_code="project_convention",
+        category_name="项目规范",
+        stream_key="project:hermes-agent:project_convention",
+        title="TDD Rule",
+        summary="Use TDD for new features",
+        content={"zh": "使用 TDD 开发新功能", "en": "Use TDD for new features"},
+        tags=["TDD", "测试"],
+        value_json={"content_zh": "使用 TDD 开发新功能", "content_en": "Use TDD for new features"},
+        confidence=0.95,
+        importance=9,
+        valid_from=None,
+        recorded_at="2026-01-01T00:00:00",
+        score=85.0,
+        match_reasons=("subject_kind", "content"),
+        subject_kind="project",
+        subject_key="hermes-agent",
+    )
+
+
+@pytest.fixture
+def mock_result_general_tool():
+    """Provide a mock MemorySearchResult for a general (non-person) memory - tool."""
+    return MemorySearchResult(
+        stream_id=11,
+        version_id=11,
+        subject_person_id=0,  # 0 indicates general subject
+        subject_display_name="Test Runner",
+        related_person_id=None,
+        related_display_name=None,
+        category_code="tool_habit",
+        category_name="工具习惯",
+        stream_key="tool:scripts/run_tests.sh:tool_habit",
+        title="Run Tests",
+        summary="使用 pnpm test 跑测试",
+        content={"zh": "pnpm test", "en": "pnpm test"},
+        tags=["test", "tool"],
+        value_json={"content_zh": "pnpm test", "content_en": "pnpm test"},
+        confidence=0.9,
+        importance=7,
+        valid_from=None,
+        recorded_at="2026-01-01T00:00:00",
+        score=80.0,
+        match_reasons=("subject_kind", "content"),
+        subject_kind="tool",
+        subject_key="scripts/run_tests.sh",
+    )
+
+
+@pytest.fixture
 def mock_result_owner_interest():
     """Provide a mock MemorySearchResult for owner interest."""
     return MemorySearchResult(
@@ -337,6 +395,34 @@ class TestMemoryInjectionFormatter:
         context = formatter.format([], locale="zh", max_results=5, max_chars=1200, max_line_chars=220)
 
         assert context == ""
+
+    def test_formats_general_subject_memory_with_kind_prefix(self, mock_result_general_project):
+        """General subject memory should display as [subject / kind.category]."""
+        from plugins.memory.personal_assistant.injection import MemoryInjectionFormatter
+
+        formatter = MemoryInjectionFormatter()
+        results = [mock_result_general_project]
+
+        context = formatter.format(results, locale="zh", max_results=5, max_chars=1200, max_line_chars=220)
+
+        assert "Relevant memories" in context
+        # General subject format: [display_name / kind.category]
+        assert "[Hermes Agent / project.project_convention]" in context
+        assert "TDD" in context
+
+    def test_formats_general_tool_memory_with_kind_prefix(self, mock_result_general_tool):
+        """General tool memory should display with tool kind prefix."""
+        from plugins.memory.personal_assistant.injection import MemoryInjectionFormatter
+
+        formatter = MemoryInjectionFormatter()
+        results = [mock_result_general_tool]
+
+        context = formatter.format(results, locale="zh", max_results=5, max_chars=1200, max_line_chars=220)
+
+        assert "Relevant memories" in context
+        # General subject format: [display_name / kind.category]
+        assert "[Test Runner / tool.tool_habit]" in context
+        assert "pnpm test" in context or "测试" in context
 
 
 # =============================================================================

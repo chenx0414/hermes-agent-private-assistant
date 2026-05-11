@@ -709,6 +709,14 @@ class MemoryInjectionFormatter:
             category = r.category_code
             summary = r.summary or ""
             return f"- [{subject} -> {related} / {category}] {summary}"
+        elif r.subject_kind is not None and r.subject_person_id == 0:
+            # General subject memory (project, tool, environment, etc.)
+            # [hermes-agent / project] TDD Rule
+            subject = self._safe_subject_name(r.subject_display_name)
+            kind = r.subject_kind
+            category = r.category_code
+            summary = r.summary or ""
+            return f"- [{subject} / {kind}.{category}] {summary}"
         else:
             # [女朋友 / interest] 喜欢日料。
             subject = self._safe_subject_name(r.subject_display_name)

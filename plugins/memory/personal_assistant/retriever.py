@@ -69,6 +69,9 @@ class MemorySearchResult:
     score: float
     match_reasons: tuple[str, ...] = field(default_factory=tuple)
     semantic_score: float | None = None
+    # General subject fields (for non-person memories)
+    subject_kind: str | None = None
+    subject_key: str | None = None
 
 
 # =============================================================================
@@ -496,6 +499,8 @@ class MemoryRetriever:
             score=round(score, 1),
             match_reasons=reasons,
             semantic_score=row.get("semantic_score"),
+            subject_kind=row.get("subject_kind"),
+            subject_key=row.get("subject_key"),
         )
 
     def _score_result(

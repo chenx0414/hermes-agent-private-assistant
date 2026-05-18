@@ -891,32 +891,38 @@ class MemoryInjectionManager:
         if not filtered:
             return MemoryInjectionDecision(False, reason="no_relevant_results")
 
-        # Apply persona category boost (spec section 11.3)
-        if self._config.persona_category_weights:
+        # Apply persona category and subject_kind boost (spec section 11.3)
+        has_category_weights = bool(self._config.persona_category_weights)
+        has_subject_kind_weights = bool(self._config.persona_subject_kind_weights)
+        if has_category_weights or has_subject_kind_weights:
             boosted = []
             for r in filtered:
-                cat = r.category_code or ""
-                weight = self._config.persona_category_weights.get(cat, 0.0)
-                # Use strong/medium boost based on weight value
-                if weight >= 0.8:
-                    r = dataclasses.replace(r, score=r.score + 15.0)
-                elif weight >= 0.5:
-                    r = dataclasses.replace(r, score=r.score + 8.0)
-                elif weight < 0.2 and r.score < 50:
-                    r = dataclasses.replace(r, score=r.score - 5.0)
+                # Category-based boost
+                if has_category_weights:
+                    cat = r.category_code or ""
+                    cw = self._config.persona_category_weights.get(cat, 0.0)
+                    if cw >= 0.8:
+                        r = dataclasses.replace(r, score=r.score + 15.0)
+                    elif cw >= 0.5:
+                        r = dataclasses.replace(r, score=r.score + 8.0)
+                    elif cw < 0.2 and r.score < 50:
+                        r = dataclasses.replace(r, score=r.score - 5.0)
+                # Subject-kind-based boost (stacked on top of category boost)
+                if has_subject_kind_weights:
+                    sk = r.subject_kind or "person"
+                    sw = self._config.persona_subject_kind_weights.get(sk, 0.0)
+                    if sw >= 0.8:
+                        r = dataclasses.replace(r, score=r.score + 12.0)
+                    elif sw >= 0.5:
+                        r = dataclasses.replace(r, score=r.score + 6.0)
+                    elif sw < 0.2:
+                        r = dataclasses.replace(r, score=r.score - 4.0)
                 boosted.append(r)
             filtered = boosted
             # Re-sort by adjusted score
             filtered.sort(key=lambda r: r.score, reverse=True)
 
-        # Apply persona-specific dynamic limit (spec section 11.4)
-        effective_max = self._config.max_results
-        if self._config.persona_category_weights:
-            from .personas import get_builtin_profile
-            # Dynamic limit is already applied through max_results;
-            # caller sets persona-specific limit before calling build_context
-
-        # Format
+        # Format (dynamic limit already in self._config.max_results per spec 11.4)
         context = self._formatter.format(
             results=filtered,
             locale=locale,

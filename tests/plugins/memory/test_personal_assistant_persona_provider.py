@@ -76,7 +76,7 @@ class TestProviderPersonaIntegration:
         result = provider.handle_tool_call("memory", {
             "action": "persona_set",
             "persona_key": "intern",
-            "scope": "default",
+            "persona_scope": "default",
         })
         data = json.loads(result)
         assert data.get("success"), f"Failed to set default persona: {data}"
@@ -155,7 +155,7 @@ class TestProviderPersonaIntegration:
         result = provider.handle_tool_call("memory", {
             "action": "persona_set",
             "persona_key": "life_manager",
-            "scope": "session",
+            "persona_scope": "session",
             "session_id": "test-session-1",
         })
         data = json.loads(result)
@@ -168,7 +168,7 @@ class TestProviderPersonaIntegration:
         provider.handle_tool_call("memory", {
             "action": "persona_set",
             "persona_key": "intern",
-            "scope": "default",
+            "persona_scope": "default",
         })
 
         block = provider.system_prompt_block()
@@ -198,7 +198,7 @@ class TestProviderPersonaIntegration:
         provider.handle_tool_call("memory", {
             "action": "persona_set",
             "persona_key": "intern",
-            "scope": "default",
+            "persona_scope": "default",
         })
 
         block = provider.system_prompt_block()

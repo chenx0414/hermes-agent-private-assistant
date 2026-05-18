@@ -1323,30 +1323,6 @@ class PersonalAssistantProvider(MemoryProvider):
             logger.debug("Persona resolution for injection failed", exc_info=True)
             return None
 
-    @staticmethod
-    def _apply_persona_opportunity_boost(
-        suggestions: list[dict],
-        persona_weights: dict,
-    ) -> None:
-        """Apply persona opportunity_type_weights as score boost to suggestions in-place.
-
-        Per spec section 12: strongly aligned types (+0.15), medium (+0.08),
-        weak mismatch (-0.05). Re-sorts by adjusted score.
-        """
-        type_weights = persona_weights.get("opportunity_type_weights", {})
-        if not type_weights:
-            return
-        for s in suggestions:
-            opp_type = s.get("opportunity_type", "")
-            weight = type_weights.get(opp_type, 0.0)
-            if weight >= 0.8:
-                s["score"] = min(1.0, s.get("score", 0.5) + 0.15)
-            elif weight >= 0.5:
-                s["score"] = min(1.0, s.get("score", 0.5) + 0.08)
-            elif weight < 0.2:
-                s["score"] = max(0.0, s.get("score", 0.5) - 0.05)
-        suggestions.sort(key=lambda s: s.get("score", 0.0), reverse=True)
-
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         """Prefetch relevant memories and opportunity suggestions for context injection.
 
@@ -1391,13 +1367,8 @@ class PersonalAssistantProvider(MemoryProvider):
                 suggestion = self._opportunity_engine.get_contextual_suggestion(
                     owner_user_id=owner_id,
                     query=query,
+                    persona_weights=persona_weights,
                 )
-
-                # Apply persona opportunity type weight boost (spec section 12)
-                if suggestion and persona_weights is not None:
-                    self._apply_persona_opportunity_boost(
-                        [suggestion], persona_weights
-                    )
 
                 if suggestion:
                     injection_text = self._opportunity_engine.formatter.format_injection_text(
@@ -1801,7 +1772,7 @@ class PersonalAssistantProvider(MemoryProvider):
                             "type": "object",
                             "description": "Style overrides dict with fields: tone, verbosity, initiative, user_address, closeness (persona_update_style)",
                         },
-                        "scope": {
+                        "persona_scope": {
                             "type": "string",
                             "enum": ["default", "session", "next_session"],
                             "description": "Scope for persona_set: default or session (persona_set)",
@@ -2388,20 +2359,17 @@ class PersonalAssistantProvider(MemoryProvider):
             owner_id = self._get_default_user_id()
             limit = args.get("limit", 5)
             opportunity_type = args.get("opportunity_type")
+            persona_weights = self._resolve_persona_injection_weights(
+                self._session_id
+            )
 
             suggestions = self._opportunity_engine.list_suggestions(
                 owner_user_id=owner_id,
                 trigger="explicit",
                 limit=limit,
                 opportunity_type=opportunity_type,
+                persona_weights=persona_weights,  # engine applies boost before selection/threshold
             )
-
-            # Apply persona opportunity type weight boost (spec section 12)
-            persona_weights = self._resolve_persona_injection_weights(
-                self._session_id
-            )
-            if persona_weights is not None and suggestions:
-                self._apply_persona_opportunity_boost(suggestions, persona_weights)
 
             result["success"] = True
             result["suggestions"] = suggestions
@@ -2550,18 +2518,15 @@ class PersonalAssistantProvider(MemoryProvider):
         limit = args.get("limit", 5)
         trigger = args.get("trigger", "explicit")
         opportunity_type = args.get("opportunity_type")
+        persona_weights = self._resolve_persona_injection_weights(self._session_id)
 
         suggestions = self._opportunity_engine.list_suggestions(
             owner_id,
             trigger=trigger,
             limit=limit,
             opportunity_type=opportunity_type,
+            persona_weights=persona_weights,
         )
-
-        # Apply persona opportunity type weight boost (spec section 12)
-        persona_weights = self._resolve_persona_injection_weights(self._session_id)
-        if persona_weights is not None and suggestions:
-            self._apply_persona_opportunity_boost(suggestions, persona_weights)
 
         return json.dumps({
             "success": True,
@@ -3620,7 +3585,7 @@ class PersonalAssistantProvider(MemoryProvider):
             return json.dumps({"success": False, "error": "persona_not_available"})
         try:
             persona_key = args.get("persona_key")
-            scope = args.get("scope", "default")
+            persona_scope = args.get("persona_scope", "default")
             session_id = args.get("session_id", self._session_id)
             apply_now = args.get("apply_now", False)
 
@@ -3643,15 +3608,15 @@ class PersonalAssistantProvider(MemoryProvider):
 
             owner_id = self._get_default_user_id()
 
-            if scope == "default":
+            if persona_scope == "default":
                 self._persona_repo.set_default_persona(owner_id, persona_key)
                 return json.dumps({
                     "success": True,
                     "persona_key": persona_key,
-                    "scope": "default",
+                    "persona_scope": "default",
                     "message": f"Default persona set to {persona_key}",
                 }, ensure_ascii=False)
-            elif scope in ("session", "next_session"):
+            elif persona_scope in ("session", "next_session"):
                 self._persona_repo.set_session_persona(
                     owner_user_id=owner_id,
                     session_id=session_id,
@@ -3660,12 +3625,12 @@ class PersonalAssistantProvider(MemoryProvider):
                 return json.dumps({
                     "success": True,
                     "persona_key": persona_key,
-                    "scope": scope,
+                    "persona_scope": persona_scope,
                     "session_id": session_id,
                     "message": f"Session persona set to {persona_key}",
                 }, ensure_ascii=False)
             else:
-                return json.dumps({"success": False, "error": f"Invalid scope: {scope}"})
+                return json.dumps({"success": False, "error": f"Invalid persona_scope: {persona_scope}"})
         except ValueError as e:
             return json.dumps({"success": False, "error": str(e)})
         except Exception as e:

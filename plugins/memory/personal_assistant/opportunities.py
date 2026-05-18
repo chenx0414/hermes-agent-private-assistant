@@ -5,6 +5,7 @@ Per spec section 6: Core components for opportunity discovery system.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import re
 from dataclasses import dataclass, field
@@ -409,10 +410,16 @@ class OpportunityEngine:
         limit: int = 5,
         now: datetime | None = None,
         opportunity_type: str | None = None,
+        persona_weights: dict[str, Any] | None = None,
     ) -> list[dict]:
         """List active opportunities for display.
 
         Per spec section 6.3: User explicit request flow.
+
+        When persona_weights is provided, opportunity scores are boosted
+        by persona opportunity_type_weights BEFORE threshold filtering
+        and type-dedup ordering, so the persona can influence which
+        opportunities are selected (spec section 12).
         """
         if self.repository is None:
             return []
@@ -427,6 +434,12 @@ class OpportunityEngine:
             now=now,
             opportunity_type=opportunity_type,
         )
+
+        # Apply persona type boost before filtering (spec section 12)
+        if persona_weights is not None:
+            active = self._apply_persona_scores(active, persona_weights)
+            # Re-sort by boosted score so persona-aligned types float up
+            active.sort(key=lambda o: o.score, reverse=True)
 
         # Filter by threshold and risk
         shown_types: set[str] = set()
@@ -445,7 +458,7 @@ class OpportunityEngine:
             if self.policy.within_shown_cooldown(opp.last_shown_at, now):
                 continue
 
-            # Per spec 11.2: threshold
+            # Per spec 11.2: threshold (uses boosted score)
             if not self.policy.pass_threshold(opp, trigger):
                 continue
 
@@ -457,17 +470,49 @@ class OpportunityEngine:
 
         return filtered
 
+    @staticmethod
+    def _apply_persona_scores(
+        opportunities: list[Any],
+        persona_weights: dict[str, Any],
+    ) -> list[Any]:
+        """Apply persona opportunity_type_weights to opportunity scores.
+
+        Returns a new list with boosted/penalised copies since Opportunity
+        is a frozen dataclass. Strongly aligned types (+0.15), medium (+0.08),
+        penalises weakly aligned (-0.05).
+        """
+        type_weights = persona_weights.get("opportunity_type_weights", {})
+        if not type_weights:
+            return opportunities
+        result = []
+        for opp in opportunities:
+            weight = type_weights.get(opp.opportunity_type, 0.0)
+            if weight >= 0.8:
+                result.append(dataclasses.replace(opp, score=min(1.0, opp.score + 0.15)))
+            elif weight >= 0.5:
+                result.append(dataclasses.replace(opp, score=min(1.0, opp.score + 0.08)))
+            elif weight < 0.2:
+                result.append(dataclasses.replace(opp, score=max(0.0, opp.score - 0.05)))
+            else:
+                result.append(opp)
+        return result
+
     def get_contextual_suggestion(
         self,
         owner_user_id: int,
         query: str,
         *,
         now: datetime | None = None,
+        persona_weights: dict[str, Any] | None = None,
     ) -> dict | None:
         """Get a single contextual suggestion for prefetch injection.
 
         Per spec section 6.3: Dynamic injection flow.
         Per spec section 15.1: only inject if opportunity is relevant to query.
+
+        When persona_weights is provided, opportunity scores are boosted
+        BEFORE threshold filtering so the persona can influence which
+        opportunity matches (spec section 12).
         """
         if self.repository is None:
             return None
@@ -488,8 +533,13 @@ class OpportunityEngine:
             now=now,
         )
 
+        # Apply persona type boost before filtering (spec section 12)
+        if persona_weights is not None:
+            active = self._apply_persona_scores(active, persona_weights)
+            active.sort(key=lambda o: o.score, reverse=True)
+
         for opp in active:
-            # Must pass prefetch threshold
+            # Must pass prefetch threshold (uses boosted score)
             if not self.policy.pass_threshold(opp, trigger="prefetch"):
                 continue
 

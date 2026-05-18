@@ -321,55 +321,66 @@ class HabitAutomationDetector:
         """Create an automation opportunity from habit memories."""
         # Check if automation.create is available
         capabilities: CapabilitySnapshot | None = None
+        available_caps: tuple[str, ...] = ()
+        missing_caps: tuple[str, ...] = ("automation.create",)
+
         if hasattr(context, "capabilities") and context.capabilities:
             capabilities = context.capabilities
+            if capabilities.has("automation.create"):
+                available_caps = ("automation.create",)
+                missing_caps = ()
 
-        if capabilities and capabilities.has("automation.create"):
-            # Automation is available - good candidate
-            stream_ids = tuple(m.get("stream_id", m.get("id", 0)) for m in memories)
-            evidence = tuple(
-                {"text": m.get("content", "")[:100], "stream_id": m.get("stream_id", 0)}
-                for m in memories
-            )
+        # Always create opportunity - with missing_capabilities if not available
+        stream_ids = tuple(m.get("stream_id", m.get("id", 0)) for m in memories)
+        evidence = tuple(
+            {"text": m.get("content", "")[:100], "stream_id": m.get("stream_id", 0)}
+            for m in memories
+        )
 
-            # Detect periodicity type
-            first_content = memories[0].get("content", "")
-            if "周" in first_content or "week" in first_content.lower():
-                periodicity = "weekly"
-            elif "每天" in first_content or "daily" in first_content.lower():
-                periodicity = "daily"
-            else:
-                periodicity = "periodic"
+        # Detect periodicity type
+        first_content = memories[0].get("content", "")
+        if "周" in first_content or "week" in first_content.lower():
+            periodicity = "weekly"
+        elif "每天" in first_content or "daily" in first_content.lower():
+            periodicity = "daily"
+        else:
+            periodicity = "periodic"
 
-            # Adjust confidence based on habit count
-            # With >= 1 requirement, single habits get lower confidence
-            confidence = 0.75 if len(memories) >= 2 else 0.6
+        # Adjust confidence based on habit count
+        # With >= 1 requirement, single habits get lower confidence
+        confidence = 0.75 if len(memories) >= 2 else 0.6
 
-            return OpportunityCandidate(
-                opportunity_key=generate_opportunity_key(
-                    opportunity_type="habit_automation",
-                    subject_kind="workflow",
-                    subject_id=periodicity,
-                    evidence=memories[0].get("content", "")[:50],
-                    action="create_recurring_reminder",
-                ),
+        # Adjust suggestion based on capability availability
+        if missing_caps:
+            suggestion = f"建议启用自动化能力来创建{periodicity}提醒，简化你的工作流程。"
+        else:
+            suggestion = f"我可以帮你创建一个{periodicity}自动化提醒，简化你的工作流程。"
+
+        return OpportunityCandidate(
+            opportunity_key=generate_opportunity_key(
                 opportunity_type="habit_automation",
-                title=f"建议创建{periodicity}自动化",
-                reason=f"你表达了{periodicity}行为模式，这可能是自动化的好机会。",
-                suggestion=f"我可以帮你创建一个{periodicity}自动化提醒，简化你的工作流程。",
                 subject_kind="workflow",
-                source_stream_ids=stream_ids,
-                evidence=evidence,
-                suggested_action="create_recurring_reminder",
-                action_level=1,
-                confidence=confidence,
-                utility=0.8,
-                urgency=0.5,
-                intrusiveness=0.2,
-                risk_level="low",
-            )
-
-        return None
+                subject_id=periodicity,
+                evidence=memories[0].get("content", "")[:50],
+                action="create_recurring_reminder",
+            ),
+            opportunity_type="habit_automation",
+            title=f"建议创建{periodicity}自动化",
+            reason=f"你表达了{periodicity}行为模式，这可能是自动化的好机会。",
+            suggestion=suggestion,
+            subject_kind="workflow",
+            source_stream_ids=stream_ids,
+            evidence=evidence,
+            suggested_action="create_recurring_reminder",
+            action_level=1,
+            confidence=confidence,
+            utility=0.8,
+            urgency=0.5,
+            intrusiveness=0.2,
+            risk_level="low",
+            available_capabilities=available_caps,
+            missing_capabilities=missing_caps,
+        )
 
 
 class ForgottenIntentDetector:

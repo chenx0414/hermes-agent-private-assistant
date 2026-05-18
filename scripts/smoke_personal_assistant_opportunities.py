@@ -73,7 +73,13 @@ def run_smoke_test():
 
         scan_data = json.loads(provider.handle_tool_call("memory", {"action": "opportunity_scan"}))
         print(f"    Scanned, found {scan_data.get('opportunities_found', 0)} ops")
-        print("    PASS: Habit scan complete")
+
+        # Assert habit_automation was found
+        list_data = json.loads(provider.handle_tool_call("memory", {"action": "opportunity_list"}))
+        opps = list_data.get("opportunities", [])
+        habit_opps = [o for o in opps if o.get("type") == "habit_automation"]
+        assert len(habit_opps) >= 1, f"Expected habit_automation, found {len(habit_opps)}"
+        print("    PASS: habit_automation detected")
 
         print("\n[4] Dismiss/Accept workflow...")
         list_data = json.loads(provider.handle_tool_call("memory", {"action": "opportunity_list"}))

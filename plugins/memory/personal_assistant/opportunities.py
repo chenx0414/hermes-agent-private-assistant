@@ -6,6 +6,7 @@ Per spec section 6: Core components for opportunity discovery system.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -532,6 +533,7 @@ class OpportunityEngine:
         """Check if opportunity is relevant to the query.
 
         Per spec section 15.1: opportunity subject/text should relate to query.
+        Uses substring matching to handle both English and Chinese queries.
         """
         # Extract opportunity text fields
         opp_text = " ".join([
@@ -542,33 +544,65 @@ class OpportunityEngine:
 
         query_lower = query.lower()
 
-        # Tokenize query (simple word splitting)
-        query_words = set(w.strip() for w in query_lower.split() if len(w.strip()) >= 2)
+        # For Chinese queries, use substring matching instead of tokenization
+        # Extract Chinese character sequences (2+ chars) from query
+        chinese_pattern = re.compile(r"[一-鿿]{2,}")
+        chinese_phrases = set(chinese_pattern.findall(query_lower))
 
-        # Check for keyword overlap
-        # Must have at least 1 significant word match
+        # Tokenize English words (simple word splitting)
+        english_words = set(w.strip() for w in query_lower.split() if len(w.strip()) >= 2)
+
+        # Check for keyword overlap using substring matching
+        # For Chinese: check if any Chinese phrase appears in opportunity text
+        # For English: check if any word appears in opportunity text
         significant_matches = 0
-        for word in query_words:
+        for phrase in chinese_phrases:
+            if phrase in opp_text:
+                significant_matches += 1
+        for word in english_words:
             # Skip common words
-            if word in {"的", "是", "在", "我", "有", "和", "the", "a", "an", "is", "are", "to", "of", "for"}:
+            if word in {"the", "a", "an", "is", "are", "to", "of", "for", "and", "in", "on"}:
                 continue
             if word in opp_text:
                 significant_matches += 1
 
-        # Also check opportunity type relevance
+        # Also check opportunity type relevance with expanded Chinese keywords
         # capability_gap related to tools/platforms
         # habit_automation related to recurring tasks
         # forgotten_intent related to plans/goals
         # progress_check related to projects/goals
         opportunity_keywords = {
-            "capability_gap": {"calendar", "email", "github", "tool", "功能", "工具", "日历", "邮件", "github"},
-            "habit_automation": {"weekly", "daily", "recurring", "habit", "每周", "每天", "习惯", "自动化"},
-            "forgotten_intent": {"plan", "goal", "intention", "计划", "目标", "打算", "想", "要"},
-            "progress_check": {"project", "goal", "progress", "项目", "目标", "进度", "完成"},
+            "capability_gap": {
+                "calendar", "email", "github", "tool", "功能", "工具", "日历", "邮件",
+                "日程", "会议", "安排", "提醒",
+            },
+            "habit_automation": {
+                "weekly", "daily", "recurring", "habit", "每周", "每天", "习惯", "自动化",
+                "周记", "整理", "总结",
+            },
+            "forgotten_intent": {
+                "plan", "goal", "intention", "计划", "目标", "打算", "想", "要",
+                "准备", "开始",
+            },
+            "progress_check": {
+                "project", "goal", "progress", "项目", "目标", "进度", "完成",
+                "论文", "工作", "任务", "怎么样", "如何",
+            },
         }
 
         opp_type_keywords = opportunity_keywords.get(opp.opportunity_type, set())
-        type_match = bool(query_words & opp_type_keywords)
+
+        # Check type match: either Chinese phrases or English words
+        type_match = False
+        for phrase in chinese_phrases:
+            if phrase in opp_type_keywords:
+                type_match = True
+                break
+        if not type_match:
+            for word in english_words:
+                if word in opp_type_keywords:
+                    type_match = True
+                    break
 
         # Require either keyword overlap or type relevance
         return significant_matches >= 1 or type_match

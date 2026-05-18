@@ -100,6 +100,36 @@ def register_cli(subparsers) -> None:
     person_show.add_argument("--locale", "-l", default="en", help="Language (en/zh)")
     person_show.add_argument("--json", action="store_true", help="Output raw JSON")
 
+    # hermes personal_assistant opportunities
+    opportunities_sub = sub.add_parser("opportunities", help="Manage proactive opportunities")
+    opp_subparsers = opportunities_sub.add_subparsers(dest="opportunities_command", help="Opportunity commands")
+
+    # hermes personal_assistant opportunities list
+    opp_list = opp_subparsers.add_parser("list", help="List active opportunities")
+    opp_list.add_argument("--limit", type=int, default=5, help="Max results")
+    opp_list.add_argument("--type", "-t", help="Filter by opportunity type")
+    opp_list.add_argument("--locale", "-l", default="en", help="Language (en/zh)")
+
+    # hermes personal_assistant opportunities scan
+    opp_subparsers.add_parser("scan", help="Scan memories for new opportunities")
+
+    # hermes personal_assistant opportunities dismiss
+    opp_dismiss = opp_subparsers.add_parser("dismiss", help="Dismiss an opportunity")
+    opp_dismiss.add_argument("opportunity_id", type=int, help="Opportunity ID to dismiss")
+
+    # hermes personal_assistant opportunities snooze
+    opp_snooze = opp_subparsers.add_parser("snooze", help="Snooze an opportunity")
+    opp_snooze.add_argument("opportunity_id", type=int, help="Opportunity ID to snooze")
+    opp_snooze.add_argument("--until", "-u", required=True, help="Snooze until (ISO format)")
+
+    # hermes personal_assistant opportunities accept
+    opp_accept = opp_subparsers.add_parser("accept", help="Accept an opportunity")
+    opp_accept.add_argument("opportunity_id", type=int, help="Opportunity ID to accept")
+
+    # hermes personal_assistant opportunities complete
+    opp_complete = opp_subparsers.add_parser("complete", help="Mark opportunity as completed")
+    opp_complete.add_argument("opportunity_id", type=int, help="Opportunity ID to complete")
+
 
 def personal_assistant_command(args) -> None:
     """Handler for hermes personal_assistant CLI command."""
@@ -139,6 +169,8 @@ def personal_assistant_command(args) -> None:
         _handle_update(provider, args)
     elif action == "person":
         _handle_person(provider, args)
+    elif action == "opportunities":
+        _handle_opportunities(provider, args)
     else:
         print("Usage: hermes personal_assistant [list|add|remove|stats|suggest|search|evolve|update]")
         print("Run 'hermes personal_assistant list --help' for more options")
@@ -391,6 +423,101 @@ def _handle_person(provider, args) -> None:
     else:
         print("Usage: hermes personal_assistant person [add|list|show]")
         print("Run 'hermes personal_assistant person add --help' for more options")
+
+
+def _handle_opportunities(provider, args) -> None:
+    """Dispatch to opportunities subcommand handler."""
+    opp_cmd = getattr(args, "opportunities_command", None)
+    locale = get_locale_from_args(args)
+
+    if opp_cmd == "list":
+        limit = getattr(args, "limit", 5)
+        opp_type = getattr(args, "type", None)
+        result = provider.handle_tool_call("memory", {
+            "action": "opportunity_list",
+            "limit": limit,
+            "opportunity_type": opp_type,
+            "locale": locale,
+        })
+        data = json.loads(result)
+        if data.get("success"):
+            opportunities = data.get("opportunities", [])
+            if opportunities:
+                print(f"Found {len(opportunities)} active opportunities:")
+                print(f"{'ID':<6} {'Type':<20} {'Score':<8} {'Title'}")
+                print("-" * 60)
+                for opp in opportunities:
+                    print(f"{opp.get('id', 0):<6} {opp.get('type', ''):<20} {opp.get('score', 0):<8.2f} {opp.get('title', '')}")
+            else:
+                print("No active opportunities found.")
+        else:
+            print(f"Error listing opportunities: {data}", file=sys.stderr)
+
+    elif opp_cmd == "scan":
+        result = provider.handle_tool_call("memory", {
+            "action": "opportunity_scan",
+            "locale": locale,
+        })
+        data = json.loads(result)
+        if data.get("success"):
+            print(f"Scanned {data.get('scanned_count', 0)} memories, found {data.get('opportunities_found', 0)} opportunities.")
+        else:
+            print(f"Error scanning: {data}", file=sys.stderr)
+
+    elif opp_cmd == "dismiss":
+        opp_id = getattr(args, "opportunity_id")
+        result = provider.handle_tool_call("memory", {
+            "action": "opportunity_dismiss",
+            "opportunity_id": opp_id,
+        })
+        data = json.loads(result)
+        if data.get("success"):
+            print(f"Dismissed opportunity {opp_id}.")
+        else:
+            print(f"Error dismissing: {data}", file=sys.stderr)
+
+    elif opp_cmd == "snooze":
+        opp_id = getattr(args, "opportunity_id")
+        until = getattr(args, "until", "")
+        result = provider.handle_tool_call("memory", {
+            "action": "opportunity_snooze",
+            "opportunity_id": opp_id,
+            "snooze_until": until,
+        })
+        data = json.loads(result)
+        if data.get("success"):
+            print(f"Snoozed opportunity {opp_id} until {until}.")
+        else:
+            print(f"Error snoozing: {data}", file=sys.stderr)
+
+    elif opp_cmd == "accept":
+        opp_id = getattr(args, "opportunity_id")
+        result = provider.handle_tool_call("memory", {
+            "action": "opportunity_accept",
+            "opportunity_id": opp_id,
+        })
+        data = json.loads(result)
+        if data.get("success"):
+            print(f"Accepted opportunity {opp_id}.")
+        else:
+            print(f"Error accepting: {data}", file=sys.stderr)
+
+    elif opp_cmd == "complete":
+        opp_id = getattr(args, "opportunity_id")
+        result = provider.handle_tool_call("memory", {
+            "action": "opportunity_complete",
+            "opportunity_id": opp_id,
+        })
+        data = json.loads(result)
+        if data.get("success"):
+            print(f"Marked opportunity {opp_id} as completed.")
+        else:
+            print(f"Error completing: {data}", file=sys.stderr)
+
+    else:
+        print("Usage: hermes personal_assistant opportunities [list|scan|dismiss|accept|complete]")
+        print("Run 'hermes personal_assistant opportunities list --help' for more options")
+
 
 
 def _handle_person_add(provider, args) -> None:

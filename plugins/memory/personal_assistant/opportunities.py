@@ -1,0 +1,503 @@
+"""Opportunity Engine, Policy, and Formatter.
+
+Per spec section 6: Core components for opportunity discovery system.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Iterable, Mapping, Sequence
+
+from .opportunity_models import (
+    Opportunity,
+    OpportunityCandidate,
+    OpportunityContext,
+)
+
+
+# Per spec section 11.1: Scoring weights
+SCORE_WEIGHTS = {
+    "confidence": 0.35,
+    "utility": 0.25,
+    "urgency": 0.20,
+    "tool_readiness": 0.10,
+    "intrusiveness": 0.10,  # Negative weight
+}
+
+RISK_PENALTIES = {
+    "low": 0.0,
+    "medium": 0.15,
+    "high": 0.35,
+}
+
+# Per spec section 11.2: Score thresholds by trigger
+THRESHOLDS = {
+    "explicit": 0.45,
+    "prefetch": 0.70,
+    "turn_start": 0.80,
+}
+
+
+def generate_opportunity_key(
+    opportunity_type: str,
+    subject_kind: str,
+    subject_id: str | None,
+    evidence: str,
+    action: str,
+) -> str:
+    """Generate a stable opportunity_key per spec section 7.4.
+
+    Format: <type>:<subject-kind>:<subject-id>:<hash>:<action>
+
+    The evidence is hashed to create a stable but compact key.
+    """
+    # Hash the evidence for compactness
+    evidence_hash = hashlib.sha1(evidence.encode()).hexdigest()[:12]
+
+    subject_id_part = subject_id or "none"
+
+    return f"{opportunity_type}:{subject_kind}:{subject_id_part}:{evidence_hash}:{action}"
+
+
+class OpportunityPolicy:
+    """Policy engine for opportunity filtering and scoring.
+
+    Per spec section 11.
+    """
+
+    explicit_threshold: float = 0.45
+    prefetch_threshold: float = 0.70
+    turn_start_threshold: float = 0.80
+
+    # Per spec section 11.3: Throttling rules
+    shown_cooldown_hours: int = 24
+    dismiss_throttle_count: int = 2
+
+    def calculate_score(self, candidate: OpportunityCandidate) -> float:
+        """Calculate opportunity score per spec section 11.1.
+
+        score =
+          confidence * 0.35
+        + utility * 0.25
+        + urgency * 0.20
+        + tool_readiness * 0.10
+        - intrusiveness * 0.10
+        - risk_penalty
+        """
+        # Calculate tool_readiness
+        if not candidate.required_capabilities:
+            tool_readiness = 1.0
+        elif not candidate.missing_capabilities:
+            tool_readiness = 1.0
+        elif all(c in candidate.available_capabilities for c in candidate.required_capabilities):
+            tool_readiness = 1.0
+        elif any(c in candidate.available_capabilities for c in candidate.required_capabilities):
+            tool_readiness = 0.5
+        else:
+            tool_readiness = 0.2
+
+        # Get risk penalty
+        risk_penalty = RISK_PENALTIES.get(candidate.risk_level, 0.0)
+
+        score = (
+            candidate.confidence * SCORE_WEIGHTS["confidence"]
+            + candidate.utility * SCORE_WEIGHTS["utility"]
+            + candidate.urgency * SCORE_WEIGHTS["urgency"]
+            + tool_readiness * SCORE_WEIGHTS["tool_readiness"]
+            - candidate.intrusiveness * SCORE_WEIGHTS["intrusiveness"]
+            - risk_penalty
+        )
+
+        return max(0.0, min(1.0, score))
+
+    def pass_threshold(
+        self,
+        candidate: OpportunityCandidate | dict,
+        trigger: str,
+    ) -> bool:
+        """Check if candidate passes the threshold for the given trigger.
+
+        Per spec section 11.2 and 11.4.
+        """
+        # Get score from candidate
+        if hasattr(candidate, "score"):
+            score = candidate.score
+        elif isinstance(candidate, dict):
+            score = candidate.get("score", self.calculate_score_from_dict(candidate))
+        else:
+            # Fallback: calculate from attributes
+            score = self.calculate_score(candidate)
+
+        threshold = THRESHOLDS.get(trigger, self.explicit_threshold)
+
+        # Per spec section 11.4: high risk only on explicit
+        if hasattr(candidate, "risk_level"):
+            risk_level = candidate.risk_level
+        elif isinstance(candidate, dict):
+            risk_level = candidate.get("risk_level", "low")
+        else:
+            risk_level = "low"
+
+        if risk_level == "high" and trigger != "explicit":
+            return False
+
+        return score >= threshold
+
+    def calculate_score_from_dict(self, data: dict) -> float:
+        """Calculate score from a dictionary (for non-dataclass opportunities)."""
+        required = data.get("required_capabilities", [])
+        available = data.get("available_capabilities", [])
+        missing = data.get("missing_capabilities", [])
+
+        if not required:
+            tool_readiness = 1.0
+        elif not missing:
+            tool_readiness = 1.0
+        elif all(c in available for c in required):
+            tool_readiness = 1.0
+        elif any(c in available for c in required):
+            tool_readiness = 0.5
+        else:
+            tool_readiness = 0.2
+
+        risk_penalty = RISK_PENALTIES.get(data.get("risk_level", "low"), 0.0)
+
+        return max(0.0, min(1.0,
+            data.get("confidence", 0) * SCORE_WEIGHTS["confidence"]
+            + data.get("utility", 0) * SCORE_WEIGHTS["utility"]
+            + data.get("urgency", 0) * SCORE_WEIGHTS["urgency"]
+            + tool_readiness * SCORE_WEIGHTS["tool_readiness"]
+            - data.get("intrusiveness", 0) * SCORE_WEIGHTS["intrusiveness"]
+            - risk_penalty
+        ))
+
+    def should_show_after_dismiss(self, dismissed_count: int) -> bool:
+        """Per spec section 11.3: after 2 dismisses, don't show unless explicit ask."""
+        return dismissed_count < self.dismiss_throttle_count
+
+    def can_show_type_in_session(
+        self,
+        opportunity_type: str,
+        shown_types: set[str],
+    ) -> bool:
+        """Per spec section 11.3: same type only once per session."""
+        return opportunity_type not in shown_types
+
+    def within_shown_cooldown(
+        self,
+        last_shown_at: datetime | str | None,
+        now: datetime,
+    ) -> bool:
+        """Per spec section 11.3: 24h cooldown after shown."""
+        if last_shown_at is None:
+            return False
+
+        if isinstance(last_shown_at, str):
+            last_shown_at = datetime.fromisoformat(last_shown_at.replace("Z", "+00:00"))
+
+        cooldown = timedelta(hours=self.shown_cooldown_hours)
+        return now - last_shown_at < cooldown
+
+
+class OpportunityFormatter:
+    """Formats opportunities for different output contexts.
+
+    Per spec section 6: OpportunityFormatter
+    """
+
+    def format_suggestion(
+        self,
+        opportunity: Opportunity | dict,
+        locale: str = "zh",
+    ) -> dict:
+        """Format a single opportunity for tool response.
+
+        Per spec section 13.3.
+        """
+        # Handle both dataclass and dict
+        if hasattr(opportunity, "__dict__"):
+            data = {
+                "id": opportunity.id,
+                "type": opportunity.opportunity_type,
+                "title": opportunity.title,
+                "reason": opportunity.reason,
+                "suggestion": opportunity.suggestion,
+                "score": opportunity.score,
+                "confidence": opportunity.confidence,
+                "urgency": opportunity.urgency,
+                "risk_level": opportunity.risk_level,
+                "suggested_action": opportunity.suggested_action,
+                "action_level": opportunity.action_level,
+                "required_capabilities": list(opportunity.required_capabilities),
+                "missing_capabilities": list(opportunity.missing_capabilities),
+                "source_stream_ids": list(opportunity.source_stream_ids),
+            }
+        else:
+            data = {
+                "id": opportunity.get("id"),
+                "type": opportunity.get("opportunity_type"),
+                "title": opportunity.get("title"),
+                "reason": opportunity.get("reason"),
+                "suggestion": opportunity.get("suggestion"),
+                "score": opportunity.get("score"),
+                "confidence": opportunity.get("confidence"),
+                "urgency": opportunity.get("urgency"),
+                "risk_level": opportunity.get("risk_level"),
+                "suggested_action": opportunity.get("suggested_action"),
+                "action_level": opportunity.get("action_level"),
+                "required_capabilities": opportunity.get("required_capabilities", []),
+                "missing_capabilities": opportunity.get("missing_capabilities", []),
+                "source_stream_ids": opportunity.get("source_stream_ids", []),
+            }
+
+        # Per spec section 17.3: brief evidence snippet
+        if hasattr(opportunity, "evidence"):
+            evidence = opportunity.evidence
+        else:
+            evidence = opportunity.get("evidence", [])
+
+        if evidence:
+            first_evidence = evidence[0] if isinstance(evidence, (list, tuple)) else evidence
+            if isinstance(first_evidence, dict):
+                text = first_evidence.get("text", "")[:100]
+                if text:
+                    data["evidence_snippet"] = text
+
+        return data
+
+    def format_suggestion_list(
+        self,
+        opportunities: list[Opportunity | dict],
+        locale: str = "zh",
+        count: int | None = None,
+    ) -> dict:
+        """Format multiple opportunities for tool response.
+
+        Per spec section 13.3.
+        """
+        suggestions = [self.format_suggestion(o, locale) for o in opportunities]
+
+        result = {
+            "suggestions": suggestions,
+            "count": count or len(suggestions),
+        }
+
+        # Per spec section 13.3: backward compatible suggestion field
+        if suggestions:
+            result["suggestion"] = suggestions[0].get("suggestion", "")
+
+        return result
+
+    def format_contextual_suggestion(
+        self,
+        opportunity: Opportunity | dict,
+        locale: str = "zh",
+    ) -> dict:
+        """Format for prefetch injection.
+
+        Per spec section 15.2.
+        """
+        formatted = self.format_suggestion(opportunity, locale)
+
+        # Make it concise for injection
+        return {
+            "title": formatted.get("title"),
+            "suggestion": formatted.get("suggestion"),
+            "type": formatted.get("type"),
+            "score": formatted.get("score"),
+        }
+
+    def format_injection_text(
+        self,
+        opportunities: list[Opportunity | dict],
+        locale: str = "zh",
+    ) -> str:
+        """Format opportunities as text for injection into memory context.
+
+        Per spec section 15.2.
+        """
+        if not opportunities:
+            return ""
+
+        lines = ["\n\nPossible suggestions:"]
+        for opp in opportunities[:1]:  # Max 1 per spec section 15.2
+            formatted = self.format_contextual_suggestion(opp, locale)
+            lines.append(f"- {formatted['title']}")
+            lines.append(f"  {formatted['suggestion']}")
+
+        return "\n".join(lines)
+
+
+class OpportunityEngine:
+    """Orchestrates opportunity detection, filtering, and persistence.
+
+    Per spec section 6: OpportunityEngine
+    """
+
+    def __init__(
+        self,
+        detectors: list[Any] | None = None,
+        repository: Any | None = None,
+        policy: OpportunityPolicy | None = None,
+        formatter: OpportunityFormatter | None = None,
+    ) -> None:
+        """Initialize the engine with detectors and components."""
+        self.detectors = detectors or []
+        self.repository = repository
+        self.policy = policy or OpportunityPolicy()
+        self.formatter = formatter or OpportunityFormatter()
+
+    def scan(
+        self,
+        context: OpportunityContext,
+        memories: Sequence[Mapping[str, Any]],
+    ) -> list[OpportunityCandidate]:
+        """Scan memories with all detectors.
+
+        Per spec section 6.3.
+        """
+        candidates = []
+
+        for detector in self.detectors:
+            try:
+                detected = detector.detect(context, memories)
+                candidates.extend(detected)
+            except Exception:
+                # Per spec: detector failure should not break scan
+                import logging
+                logging.getLogger(__name__).warning(
+                    f"Detector {getattr(detector, 'name', 'unknown')} failed"
+                )
+
+        return candidates
+
+    def scan_and_upsert(
+        self,
+        context: OpportunityContext,
+        memories: Sequence[Mapping[str, Any]],
+    ) -> list[Opportunity]:
+        """Scan memories and persist candidates.
+
+        Per spec section 6.3.
+        """
+        if self.repository is None:
+            return []
+
+        candidates = self.scan(context, memories)
+        persisted = []
+
+        for candidate in candidates:
+            try:
+                opp = self.repository.upsert_candidate(candidate, context.owner_user_id)
+                persisted.append(opp)
+            except Exception:
+                import logging
+                logging.getLogger(__name__).warning(
+                    f"Failed to upsert candidate {candidate.opportunity_key}"
+                )
+
+        return persisted
+
+    def list_suggestions(
+        self,
+        owner_user_id: int,
+        trigger: str = "explicit",
+        *,
+        limit: int = 5,
+        now: datetime | None = None,
+        opportunity_type: str | None = None,
+    ) -> list[dict]:
+        """List active opportunities for display.
+
+        Per spec section 6.3: User explicit request flow.
+        """
+        if self.repository is None:
+            return []
+
+        if now is None:
+            now = datetime.now(timezone.utc)
+
+        # Get active opportunities
+        active = self.repository.list_active(
+            owner_user_id,
+            limit=limit * 2,  # Get more, filter below
+            now=now,
+            opportunity_type=opportunity_type,
+        )
+
+        # Filter by threshold and risk
+        shown_types: set[str] = set()
+        filtered = []
+
+        for opp in active:
+            # Per spec 11.3: same type per session
+            if not self.policy.can_show_type_in_session(opp.opportunity_type, shown_types):
+                continue
+
+            # Per spec 11.3: dismiss throttle
+            if not self.policy.should_show_after_dismiss(opp.dismissed_count):
+                continue
+
+            # Per spec 11.3: shown cooldown
+            if self.policy.within_shown_cooldown(opp.last_shown_at, now):
+                continue
+
+            # Per spec 11.2: threshold
+            if not self.policy.pass_threshold(opp, trigger):
+                continue
+
+            filtered.append(self.formatter.format_suggestion(opp))
+            shown_types.add(opp.opportunity_type)
+
+            if len(filtered) >= limit:
+                break
+
+        return filtered
+
+    def get_contextual_suggestion(
+        self,
+        owner_user_id: int,
+        query: str,
+        *,
+        now: datetime | None = None,
+    ) -> dict | None:
+        """Get a single contextual suggestion for prefetch injection.
+
+        Per spec section 6.3: Dynamic injection flow.
+        """
+        if self.repository is None:
+            return None
+
+        if now is None:
+            now = datetime.now(timezone.utc)
+
+        # Per spec 15.1: strict conditions for injection
+        # Get top opportunity
+        active = self.repository.list_active(
+            owner_user_id,
+            limit=1,
+            now=now,
+        )
+
+        for opp in active:
+            # Must pass prefetch threshold
+            if not self.policy.pass_threshold(opp, trigger="prefetch"):
+                continue
+
+            # Per spec 11.4: no high risk in prefetch
+            if opp.risk_level == "high":
+                continue
+
+            return self.formatter.format_contextual_suggestion(opp)
+
+        return None
+
+    def _filter_by_threshold(
+        self,
+        candidates: list[OpportunityCandidate],
+        trigger: str,
+    ) -> list[OpportunityCandidate]:
+        """Filter candidates by threshold."""
+        return [c for c in candidates if self.policy.pass_threshold(c, trigger)]

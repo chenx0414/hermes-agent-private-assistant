@@ -179,6 +179,72 @@ class PersonalAssistantProvider(MemoryProvider):
             config=MemoryInjectionConfig(),
         )
 
+        # Initialize opportunity system (degraded mode if fails per spec section 13.1)
+        self._init_opportunity_system()
+
+    def _init_opportunity_system(self) -> None:
+        """Initialize opportunity engine, repository, and detectors.
+
+        Per spec section 13.1: failure should not block provider initialization.
+        """
+        try:
+            from .opportunity_repository import OpportunityRepository
+            from .opportunities import OpportunityEngine, OpportunityFormatter
+            from .capabilities import CapabilityRegistry
+            from .opportunity_detectors import (
+                CapabilityGapDetector,
+                HabitAutomationDetector,
+                ForgottenIntentDetector,
+                ProgressCheckDetector,
+            )
+
+            # Initialize repository
+            self._opportunity_repo = OpportunityRepository(self._conn)
+
+            # Initialize capability registry
+            self._capability_registry = CapabilityRegistry()
+
+            # Initialize detectors
+            detectors = [
+                CapabilityGapDetector(),
+                HabitAutomationDetector(),
+                ForgottenIntentDetector(),
+                ProgressCheckDetector(),
+            ]
+
+            # Initialize engine
+            self._opportunity_engine = OpportunityEngine(
+                detectors=detectors,
+                repository=self._opportunity_repo,
+                formatter=OpportunityFormatter(),
+            )
+
+            # Run opportunity schema migration
+            self._ensure_opportunity_schema()
+
+            logger.info("Opportunity system initialized")
+        except Exception as e:
+            logger.warning(f"Opportunity system initialization failed (degraded mode): {e}")
+            self._opportunity_engine = None
+            self._opportunity_repo = None
+            self._capability_registry = None
+
+    def _ensure_opportunity_schema(self) -> None:
+        """Ensure memory_opportunities table exists.
+
+        Runs 007_memory_opportunities.sql migration.
+        """
+        cursor = self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='memory_opportunities'"
+        )
+        if cursor.fetchone() is None:
+            schema_path = Path(__file__).parent / "007_memory_opportunities.sql"
+            if schema_path.exists():
+                with open(schema_path) as f:
+                    schema_sql = f.read()
+                self._conn.executescript(schema_sql)
+                self._conn.commit()
+
     def _run_migrations(self) -> None:
         """Run schema migrations if needed.
 
@@ -1458,6 +1524,19 @@ class PersonalAssistantProvider(MemoryProvider):
             return self._action_person_list(args, locale)
         elif action == "person_show":
             return self._action_person_show(args, locale)
+        # Opportunity actions per spec section 13.4
+        elif action == "opportunity_list":
+            return self._action_opportunity_list(args, locale)
+        elif action == "opportunity_scan":
+            return self._action_opportunity_scan(args, locale)
+        elif action == "opportunity_dismiss":
+            return self._action_opportunity_dismiss(args)
+        elif action == "opportunity_accept":
+            return self._action_opportunity_accept(args)
+        elif action == "opportunity_snooze":
+            return self._action_opportunity_snooze(args)
+        elif action == "opportunity_complete":
+            return self._action_opportunity_complete(args)
         else:
             return json.dumps({"error": f"Unknown action: {action}"})
 
@@ -2064,6 +2143,137 @@ class PersonalAssistantProvider(MemoryProvider):
         if relation in RELATION_ALIAS_MAP:
             return RELATION_ALIAS_MAP[relation]
         return None
+
+    # === Opportunity Actions per spec section 13.4 ===
+
+    def _action_opportunity_list(self, args: dict[str, Any], locale: str) -> str:
+        """Handle opportunity_list action - return active opportunities.
+
+        Per spec section 13.4.
+        """
+        if self._opportunity_engine is None:
+            return json.dumps({"success": False, "error": "Opportunity system not available"})
+
+        owner_id = self._get_default_user_id()
+        limit = args.get("limit", 5)
+        trigger = args.get("trigger", "explicit")
+        opportunity_type = args.get("opportunity_type")
+
+        suggestions = self._opportunity_engine.list_suggestions(
+            owner_id,
+            trigger=trigger,
+            limit=limit,
+            opportunity_type=opportunity_type,
+        )
+
+        return json.dumps({
+            "success": True,
+            "locale": locale,
+            "count": len(suggestions),
+            "opportunities": suggestions,
+            "suggestions": suggestions,  # Backward compat
+            "suggestion": suggestions[0].get("suggestion", "") if suggestions else "",
+        })
+
+    def _action_opportunity_scan(self, args: dict[str, Any], locale: str) -> str:
+        """Handle opportunity_scan action - scan memories for opportunities.
+
+        Per spec section 13.2.
+        """
+        if self._opportunity_engine is None:
+            return json.dumps({"success": False, "error": "Opportunity system not available"})
+
+        owner_id = self._get_default_user_id()
+
+        # Get current memories from repository
+        cursor = self._conn.execute(
+            """
+            SELECT * FROM current_memory_versions
+            WHERE owner_user_id = ?
+            """,
+            (owner_id,)
+        )
+        memories = [dict(row) for row in cursor.fetchall()]
+
+        # Create context
+        from datetime import datetime, timezone
+        from .opportunity_models import OpportunityContext
+
+        context = OpportunityContext(
+            owner_user_id=owner_id,
+            now=datetime.now(timezone.utc),
+            locale=locale,
+            capabilities=self._capability_registry.get_snapshot() if self._capability_registry else None,
+        )
+
+        # Scan
+        opportunities = self._opportunity_engine.scan_and_upsert(context, memories)
+
+        return json.dumps({
+            "success": True,
+            "locale": locale,
+            "scanned_count": len(memories),
+            "opportunities_found": len(opportunities),
+        })
+
+    def _action_opportunity_dismiss(self, args: dict[str, Any]) -> str:
+        """Handle opportunity_dismiss action."""
+        if self._opportunity_repo is None:
+            return json.dumps({"success": False, "error": "Opportunity system not available"})
+
+        opportunity_id = args.get("opportunity_id")
+        if not opportunity_id:
+            return json.dumps({"success": False, "error": "opportunity_id required"})
+
+        self._opportunity_repo.dismiss(opportunity_id)
+        return json.dumps({"success": True})
+
+    def _action_opportunity_accept(self, args: dict[str, Any]) -> str:
+        """Handle opportunity_accept action."""
+        if self._opportunity_repo is None:
+            return json.dumps({"success": False, "error": "Opportunity system not available"})
+
+        opportunity_id = args.get("opportunity_id")
+        if not opportunity_id:
+            return json.dumps({"success": False, "error": "opportunity_id required"})
+
+        self._opportunity_repo.accept(opportunity_id)
+        return json.dumps({"success": True})
+
+    def _action_opportunity_snooze(self, args: dict[str, Any]) -> str:
+        """Handle opportunity_snooze action."""
+        if self._opportunity_repo is None:
+            return json.dumps({"success": False, "error": "Opportunity system not available"})
+
+        opportunity_id = args.get("opportunity_id")
+        snooze_until_str = args.get("snooze_until")
+        if not opportunity_id or not snooze_until_str:
+            return json.dumps({"success": False, "error": "opportunity_id and snooze_until required"})
+
+        from datetime import datetime, timezone
+        snooze_until = datetime.fromisoformat(snooze_until_str.replace("Z", "+00:00"))
+
+        self._opportunity_repo.snooze(opportunity_id, until=snooze_until)
+        return json.dumps({"success": True})
+
+    def _action_opportunity_complete(self, args: dict[str, Any]) -> str:
+        """Handle opportunity_complete action."""
+        if self._opportunity_repo is None:
+            return json.dumps({"success": False, "error": "Opportunity system not available"})
+
+        opportunity_id = args.get("opportunity_id")
+        if not opportunity_id:
+            return json.dumps({"success": False, "error": "opportunity_id required"})
+
+        self._opportunity_repo.complete(opportunity_id)
+        return json.dumps({"success": True})
+
+    def _get_default_user_id(self) -> int:
+        """Get the default user ID for opportunity operations."""
+        owner = self._user_repo.get_by_username("owner")
+        if owner:
+            return owner["id"]
+        return 1
 
     def _action_person_add(self, args: dict[str, Any], locale: str) -> str:
         """Handle person_add action - create or reuse a person profile.

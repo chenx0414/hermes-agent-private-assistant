@@ -222,12 +222,64 @@ class PersonalAssistantProvider(MemoryProvider):
             # Run opportunity schema migration
             self._ensure_opportunity_schema()
 
+            # Initialize action system
+            self._init_opportunity_action_system()
+
             logger.info("Opportunity system initialized")
         except Exception as e:
             logger.warning(f"Opportunity system initialization failed (degraded mode): {e}")
             self._opportunity_engine = None
             self._opportunity_repo = None
             self._capability_registry = None
+            self._action_repo = None
+            self._action_planner = None
+            self._action_executor = None
+
+    def _init_opportunity_action_system(self) -> None:
+        """Initialize opportunity action system.
+
+        Per spec section 6.1: initializes action repository, planner, and executor.
+        Failure should not block provider initialization.
+        """
+        try:
+            from .opportunity_action_repository import OpportunityActionRepository
+            from .opportunity_action_planner import OpportunityActionPlanner
+            from .opportunity_action_executor import OpportunityActionExecutor
+
+            # Ensure action schema exists
+            self._ensure_opportunity_action_schema()
+
+            # Initialize repository
+            self._action_repo = OpportunityActionRepository(self._conn)
+
+            # Initialize planner
+            self._action_planner = OpportunityActionPlanner()
+
+            # Initialize executor with noop adapter (MVP default)
+            self._action_executor = OpportunityActionExecutor()
+
+            logger.info("Opportunity action system initialized")
+        except Exception as e:
+            logger.warning(f"Opportunity action system initialization failed: {e}")
+            self._action_repo = None
+            self._action_planner = None
+            self._action_executor = None
+
+    def _ensure_opportunity_action_schema(self) -> None:
+        """Ensure memory_opportunity_actions table exists.
+
+        Runs 008_memory_opportunity_actions.sql migration.
+        """
+        cursor = self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='memory_opportunity_actions'"
+        )
+        if cursor.fetchone() is None:
+            schema_path = Path(__file__).parent / "008_memory_opportunity_actions.sql"
+            if schema_path.exists():
+                with open(schema_path) as f:
+                    schema_sql = f.read()
+                self._conn.executescript(schema_sql)
+                self._conn.commit()
 
     def _ensure_opportunity_schema(self) -> None:
         """Ensure memory_opportunities table exists.
@@ -1421,6 +1473,9 @@ class PersonalAssistantProvider(MemoryProvider):
                                 "add", "search", "list", "update", "remove", "suggest", "stats",
                                 "opportunity_scan", "opportunity_list", "opportunity_dismiss",
                                 "opportunity_accept", "opportunity_snooze", "opportunity_complete",
+                                "opportunity_action_plan", "opportunity_action_list",
+                                "opportunity_action_confirm", "opportunity_action_execute",
+                                "opportunity_action_cancel",
                             ],
                             "description": get_tool_description(f"action_{{action}}", self._locale)
                             if False
@@ -1533,6 +1588,18 @@ class PersonalAssistantProvider(MemoryProvider):
                             "type": "string",
                             "description": "ISO datetime to snooze opportunity until (opportunity_snooze)",
                         },
+                        "action_id": {
+                            "type": "integer",
+                            "description": "Opportunity action ID for confirm/execute/cancel operations",
+                        },
+                        "confirm": {
+                            "type": "boolean",
+                            "description": "Explicit user confirmation for executing an action",
+                        },
+                        "dry_run": {
+                            "type": "boolean",
+                            "description": "Plan or validate without executing",
+                        },
                     },
                     "required": ["action"],
                 },
@@ -1582,6 +1649,17 @@ class PersonalAssistantProvider(MemoryProvider):
             return self._action_opportunity_snooze(args)
         elif action == "opportunity_complete":
             return self._action_opportunity_complete(args)
+        # Opportunity action actions per spec section 12
+        elif action == "opportunity_action_plan":
+            return self._action_opportunity_action_plan(args)
+        elif action == "opportunity_action_list":
+            return self._action_opportunity_action_list(args)
+        elif action == "opportunity_action_confirm":
+            return self._action_opportunity_action_confirm(args)
+        elif action == "opportunity_action_execute":
+            return self._action_opportunity_action_execute(args)
+        elif action == "opportunity_action_cancel":
+            return self._action_opportunity_action_cancel(args)
         else:
             return json.dumps({"error": f"Unknown action: {action}"})
 
@@ -3127,3 +3205,320 @@ class PersonalAssistantProvider(MemoryProvider):
         except Exception as e:
             logger.error(f"Error getting memory stats: {e}")
             return {"total": 0, "by_category": {}}
+
+    # === Opportunity Action Methods per spec section 12 ===
+
+    def _action_opportunity_action_plan(self, args: dict[str, Any]) -> str:
+        """Handle opportunity_action_plan action."""
+        try:
+            opportunity_id = args.get("opportunity_id")
+            if not opportunity_id:
+                return json.dumps({"success": False, "error": "opportunity_id required"})
+
+            result = self.opportunity_action_plan(opportunity_id=opportunity_id)
+            return json.dumps(result, ensure_ascii=False, default=str)
+        except Exception as e:
+            logger.error(f"Error in opportunity_action_plan: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    def _action_opportunity_action_list(self, args: dict[str, Any]) -> str:
+        """Handle opportunity_action_list action."""
+        try:
+            opportunity_id = args.get("opportunity_id")
+            include_terminal = args.get("include_terminal", True)
+
+            result = self.opportunity_action_list(
+                opportunity_id=opportunity_id,
+                include_terminal=include_terminal,
+            )
+            return json.dumps(result, ensure_ascii=False, default=str)
+        except Exception as e:
+            logger.error(f"Error in opportunity_action_list: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    def _action_opportunity_action_confirm(self, args: dict[str, Any]) -> str:
+        """Handle opportunity_action_confirm action."""
+        try:
+            action_id = args.get("action_id")
+            confirm = args.get("confirm", True)
+
+            if not action_id:
+                return json.dumps({"success": False, "error": "action_id required"})
+
+            result = self.opportunity_action_confirm(
+                action_id=int(action_id),
+                confirm=confirm,
+            )
+            return json.dumps(result, ensure_ascii=False, default=str)
+        except Exception as e:
+            logger.error(f"Error in opportunity_action_confirm: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    def _action_opportunity_action_execute(self, args: dict[str, Any]) -> str:
+        """Handle opportunity_action_execute action."""
+        try:
+            action_id = args.get("action_id")
+            confirm = args.get("confirm", False)
+
+            if not action_id:
+                return json.dumps({"success": False, "error": "action_id required"})
+
+            result = self.opportunity_action_execute(
+                action_id=int(action_id),
+                confirm=confirm,
+            )
+            return json.dumps(result, ensure_ascii=False, default=str)
+        except Exception as e:
+            logger.error(f"Error in opportunity_action_execute: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    def _action_opportunity_action_cancel(self, args: dict[str, Any]) -> str:
+        """Handle opportunity_action_cancel action."""
+        try:
+            action_id = args.get("action_id")
+
+            if not action_id:
+                return json.dumps({"success": False, "error": "action_id required"})
+
+            result = self.opportunity_action_cancel(action_id=int(action_id))
+            return json.dumps(result, ensure_ascii=False, default=str)
+        except Exception as e:
+            logger.error(f"Error in opportunity_action_cancel: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # Public API methods for opportunity actions
+
+    def opportunity_action_plan(self, *, opportunity_id: int) -> dict:
+        """Plan actions from an opportunity.
+
+        Per spec section 12.3: input opportunity_id, output actions list.
+        """
+        if self._action_repo is None or self._action_planner is None:
+            return {"success": False, "error": {"code": "action_system_not_available"}}
+
+        if self._opportunity_repo is None:
+            return {"success": False, "error": {"code": "action_system_not_available"}}
+
+        # Get the opportunity
+        opp = self._opportunity_repo.get(opportunity_id)
+        if opp is None:
+            return {"success": False, "error": {"code": "opportunity_not_found"}}
+
+        # Check if opportunity is active
+        if opp.status in ("dismissed", "completed", "expired", "invalidated"):
+            return {
+                "success": False,
+                "error": {
+                    "code": "opportunity_not_active",
+                    "status": opp.status,
+                },
+            }
+
+        # Plan actions
+        candidates = self._action_planner.plan(
+            opp,
+            capabilities=None,  # MVP: no capability snapshot
+            locale="zh",
+        )
+
+        if not candidates:
+            return {
+                "success": True,
+                "opportunity_id": opportunity_id,
+                "actions": [],
+                "message": "No actions can be planned for this opportunity",
+            }
+
+        # Persist candidates
+        actions = []
+        for candidate in candidates:
+            action = self._action_repo.upsert_candidate(candidate)
+            actions.append({
+                "id": action.id,
+                "action_type": action.action_type,
+                "status": action.status,
+                "title": action.title,
+                "confirmation_prompt": action.confirmation_prompt,
+                "required_capabilities": list(action.required_capabilities),
+                "missing_capabilities": list(action.missing_capabilities),
+                "risk_level": action.risk_level,
+                "action_level": action.action_level,
+                "execution_mode": action.execution_mode,
+            })
+
+        return {
+            "success": True,
+            "opportunity_id": opportunity_id,
+            "actions": actions,
+            "recommended_action_id": actions[0]["id"] if actions else None,
+        }
+
+    def opportunity_action_list(
+        self,
+        *,
+        opportunity_id: int | None = None,
+        include_terminal: bool = True,
+    ) -> dict:
+        """List opportunity actions.
+
+        Per spec section 12.4.
+        """
+        if self._action_repo is None:
+            return {"success": False, "error": {"code": "action_system_not_available"}}
+
+        if opportunity_id:
+            actions = self._action_repo.list_for_opportunity(
+                opportunity_id,
+                include_terminal=include_terminal,
+            )
+        else:
+            owner_user_id = self._get_default_user_id()
+            actions = self._action_repo.list_active(owner_user_id)
+
+        action_list = [
+            {
+                "id": action.id,
+                "action_type": action.action_type,
+                "status": action.status,
+                "title": action.title,
+                "confirmation_prompt": action.confirmation_prompt,
+                "opportunity_id": action.opportunity_id,
+                "risk_level": action.risk_level,
+            }
+            for action in actions
+        ]
+
+        return {"success": True, "actions": action_list}
+
+    def opportunity_action_confirm(self, *, action_id: int, confirm: bool) -> dict:
+        """Confirm or cancel an action.
+
+        Per spec section 12.5: only confirm/cancel, don't execute.
+        """
+        if self._action_repo is None:
+            return {"success": False, "error": {"code": "action_system_not_available"}}
+
+        action = self._action_repo.get(action_id)
+        if action is None:
+            return {"success": False, "error": {"code": "opportunity_action_not_found"}}
+
+        if not confirm:
+            # Cancel the action
+            result = self._action_repo.cancel(action_id)
+            if isinstance(result, dict) and not result.get("success", True):
+                return result
+            return {
+                "success": True,
+                "action": {"id": action_id, "status": "cancelled"},
+            }
+
+        # Confirm the action
+        result = self._action_repo.mark_confirmed(action_id)
+        if isinstance(result, dict) and not result.get("success", True):
+            return result
+
+        return {
+            "success": True,
+            "action": {"id": action_id, "status": "confirmed"},
+        }
+
+    def opportunity_action_execute(self, *, action_id: int, confirm: bool = False) -> dict:
+        """Execute a confirmed action.
+
+        Per spec section 12.6: must have explicit confirm=true.
+        """
+        if self._action_repo is None or self._action_executor is None:
+            return {"success": False, "error": {"code": "action_system_not_available"}}
+
+        action = self._action_repo.get(action_id)
+        if action is None:
+            return {"success": False, "error": {"code": "opportunity_action_not_found"}}
+
+        # If not confirmed yet and confirm flag is set, confirm first
+        if action.status == "planned" and confirm:
+            result = self._action_repo.mark_confirmed(action_id)
+            if isinstance(result, dict) and not result.get("success", True):
+                return result
+            action = self._action_repo.get(action_id)
+
+        # If not confirmed, return prompt
+        if action.status != "confirmed":
+            return {
+                "success": False,
+                "status": action.status,
+                "message": "Action needs confirmation before execution",
+                "confirmation_prompt": action.confirmation_prompt,
+                "action": {
+                    "id": action.id,
+                    "status": action.status,
+                    "title": action.title,
+                },
+            }
+
+        # Execute the action
+        if not confirm:
+            # Return confirmation prompt without executing
+            return {
+                "success": False,
+                "status": action.status,
+                "message": "Please confirm to execute this action",
+                "confirmation_prompt": action.confirmation_prompt,
+                "action": {
+                    "id": action.id,
+                    "status": action.status,
+                    "title": action.title,
+                },
+            }
+
+        # Execute
+        result = self._action_executor.execute(action, self._action_repo)
+
+        # Build response
+        response = {
+            "success": result.success,
+            "status": result.status,
+            "message": result.message,
+            "action": {
+                "id": result.action_id,
+                "status": result.status,
+            },
+            "opportunity": {
+                "id": result.opportunity_id,
+            },
+        }
+
+        if result.missing_capabilities:
+            response["missing_capabilities"] = list(result.missing_capabilities)
+            response["setup_hints"] = {
+                cap: f"Configure {cap} capability"
+                for cap in result.missing_capabilities
+            }
+
+        if result.error:
+            response["error"] = dict(result.error)
+
+        if result.result:
+            response["result"] = dict(result.result)
+
+        return response
+
+    def opportunity_action_cancel(self, *, action_id: int) -> dict:
+        """Cancel an action.
+
+        Per spec section 12.7.
+        """
+        if self._action_repo is None:
+            return {"success": False, "error": {"code": "action_system_not_available"}}
+
+        action = self._action_repo.get(action_id)
+        if action is None:
+            return {"success": False, "error": {"code": "opportunity_action_not_found"}}
+
+        result = self._action_repo.cancel(action_id)
+        if isinstance(result, dict) and not result.get("success", True):
+            return result
+
+        return {
+            "success": True,
+            "action": {"id": action_id, "status": "cancelled"},
+        }

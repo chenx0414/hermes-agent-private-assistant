@@ -130,6 +130,31 @@ def register_cli(subparsers) -> None:
     opp_complete = opp_subparsers.add_parser("complete", help="Mark opportunity as completed")
     opp_complete.add_argument("opportunity_id", type=int, help="Opportunity ID to complete")
 
+    # hermes personal_assistant opportunities actions
+    actions_sub = opp_subparsers.add_parser("actions", help="Manage opportunity actions")
+    actions_subparsers = actions_sub.add_subparsers(dest="actions_command", help="Action commands")
+
+    # hermes personal_assistant opportunities actions plan <opportunity-id>
+    actions_plan = actions_subparsers.add_parser("plan", help="Plan actions for an opportunity")
+    actions_plan.add_argument("opportunity_id", type=int, help="Opportunity ID")
+
+    # hermes personal_assistant opportunities actions list [--opportunity-id]
+    actions_list = actions_subparsers.add_parser("list", help="List planned actions")
+    actions_list.add_argument("--opportunity-id", type=int, help="Filter by opportunity ID")
+
+    # hermes personal_assistant opportunities actions confirm <action-id>
+    actions_confirm = actions_subparsers.add_parser("confirm", help="Confirm an action")
+    actions_confirm.add_argument("action_id", type=int, help="Action ID to confirm")
+
+    # hermes personal_assistant opportunities actions execute <action-id> [--yes]
+    actions_execute = actions_subparsers.add_parser("execute", help="Execute a confirmed action")
+    actions_execute.add_argument("action_id", type=int, help="Action ID to execute")
+    actions_execute.add_argument("--yes", action="store_true", help="Skip confirmation prompt")
+
+    # hermes personal_assistant opportunities actions cancel <action-id>
+    actions_cancel = actions_subparsers.add_parser("cancel", help="Cancel a planned action")
+    actions_cancel.add_argument("action_id", type=int, help="Action ID to cancel")
+
 
 def personal_assistant_command(args) -> None:
     """Handler for hermes personal_assistant CLI command."""
@@ -514,10 +539,179 @@ def _handle_opportunities(provider, args) -> None:
         else:
             print(f"Error completing: {data}", file=sys.stderr)
 
+    elif opp_cmd == "actions":
+        _handle_opportunity_actions(provider, args)
+
     else:
-        print("Usage: hermes personal_assistant opportunities [list|scan|dismiss|accept|complete]")
+        print("Usage: hermes personal_assistant opportunities [list|scan|dismiss|snooze|accept|complete|actions]")
         print("Run 'hermes personal_assistant opportunities list --help' for more options")
 
+
+
+def _handle_opportunity_actions(provider, args) -> None:
+    """Dispatch to opportunity action subcommands."""
+    actions_cmd = getattr(args, "actions_command", None)
+    locale = get_locale_from_args(args)
+
+    if actions_cmd == "plan":
+        _handle_actions_plan(provider, args)
+    elif actions_cmd == "list":
+        _handle_actions_list(provider, args)
+    elif actions_cmd == "confirm":
+        _handle_actions_confirm(provider, args)
+    elif actions_cmd == "execute":
+        _handle_actions_execute(provider, args)
+    elif actions_cmd == "cancel":
+        _handle_actions_cancel(provider, args)
+    else:
+        print("Usage: hermes personal_assistant opportunities actions [plan|list|confirm|execute|cancel]")
+        print("Run 'hermes personal_assistant opportunities actions plan --help' for more options")
+
+
+def _handle_actions_plan(provider, args) -> None:
+    """Handle opportunity actions plan command."""
+    opp_id = getattr(args, "opportunity_id")
+    result = provider.handle_tool_call("personal_assistant", {
+        "action": "opportunity_action_plan",
+        "opportunity_id": opp_id,
+    })
+    data = json.loads(result)
+    if data.get("success"):
+        actions = data.get("actions", [])
+        if actions:
+            print(f"Planned {len(actions)} action(s) for opportunity #{opp_id}:")
+            print()
+            for a in actions:
+                print(f"  Action #{a.get('id', '?')}: {a.get('title', '')}")
+                print(f"  Status: {a.get('status', '?')}")
+                print(f"  Risk: {a.get('risk_level', '?')}")
+                missing = a.get('missing_capabilities', [])
+                if missing:
+                    print(f"  Missing: {', '.join(missing)}")
+                print(f"  Prompt: {a.get('confirmation_prompt', '')}")
+                print()
+        else:
+            print("No actions could be planned for this opportunity.")
+    else:
+        error = data.get("error", {})
+        print(f"Error planning actions: {error.get('message', str(data))}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _handle_actions_list(provider, args) -> None:
+    """Handle opportunity actions list command."""
+    opp_id = getattr(args, "opportunity_id", None)
+    call_args = {
+        "action": "opportunity_action_list",
+    }
+    if opp_id is not None:
+        call_args["opportunity_id"] = opp_id
+
+    result = provider.handle_tool_call("personal_assistant", call_args)
+    data = json.loads(result)
+    if data.get("success"):
+        actions = data.get("actions", [])
+        if not actions:
+            print("No opportunity actions found.")
+            return
+
+        print(f"Found {len(actions)} action(s):")
+        print(f"{'ID':<6} {'Type':<22} {'Status':<14} {'Title'}")
+        print("-" * 66)
+        for a in actions:
+            print(f"{a.get('id', 0):<6} {a.get('action_type', ''):<22} {a.get('status', ''):<14} {a.get('title', '')}")
+    else:
+        error = data.get("error", {})
+        print(f"Error listing actions: {error.get('message', str(data))}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _handle_actions_confirm(provider, args) -> None:
+    """Handle opportunity actions confirm command."""
+    action_id = getattr(args, "action_id")
+    result = provider.handle_tool_call("personal_assistant", {
+        "action": "opportunity_action_confirm",
+        "action_id": action_id,
+        "confirm": True,
+    })
+    data = json.loads(result)
+    if data.get("success"):
+        action = data.get("action", {})
+        print(f"Action #{action_id} confirmed.")
+        print(f"Title: {action.get('title', '')}")
+        print(f"Status: {action.get('status', '?')}")
+        print(f"Run 'hermes personal_assistant opportunities actions execute {action_id} [--yes]' to execute.")
+    else:
+        error = data.get("error", {})
+        print(f"Error confirming action: {error.get('message', str(data))}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _handle_actions_execute(provider, args) -> None:
+    """Handle opportunity actions execute command."""
+    action_id = getattr(args, "action_id")
+    auto_yes = getattr(args, "yes", False)
+
+    # First confirm if not already confirmed
+    confirm_result = provider.handle_tool_call("personal_assistant", {
+        "action": "opportunity_action_confirm",
+        "action_id": action_id,
+        "confirm": auto_yes,
+    })
+    confirm_data = json.loads(confirm_result)
+
+    if not confirm_data.get("success"):
+        error = confirm_data.get("error", {})
+        if error.get("code") == "opportunity_action_not_found":
+            print(f"Action #{action_id} not found.", file=sys.stderr)
+        else:
+            print(f"Error: {error.get('message', str(confirm_data))}", file=sys.stderr)
+        sys.exit(1)
+
+    # Execute
+    result = provider.handle_tool_call("personal_assistant", {
+        "action": "opportunity_action_execute",
+        "action_id": action_id,
+        "confirm": auto_yes,
+    })
+    data = json.loads(result)
+
+    if data.get("success"):
+        print(f"Action #{action_id} completed successfully.")
+        result_data = data.get("result", {})
+        if result_data:
+            print(f"Result: {json.dumps(result_data, ensure_ascii=False)}")
+    elif data.get("status") == "needs_setup":
+        missing = data.get("missing_capabilities", [])
+        print(f"Needs setup: {', '.join(missing)}")
+        print(data.get("message", "当前无法直接完成，启用对应能力后可继续执行该动作。"))
+    elif data.get("status") == "blocked":
+        print(f"Action blocked: {data.get('message', '')}")
+        sys.exit(1)
+    elif data.get("status") == "planned":
+        print(f"Confirmation needed for action #{action_id}.")
+        print(f"Prompt: {data.get('confirmation_prompt', '')}")
+        print(f"Run with --yes to confirm and execute.")
+    else:
+        print(f"Execution failed: {data.get('message', str(data))}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _handle_actions_cancel(provider, args) -> None:
+    """Handle opportunity actions cancel command."""
+    action_id = getattr(args, "action_id")
+    result = provider.handle_tool_call("personal_assistant", {
+        "action": "opportunity_action_cancel",
+        "action_id": action_id,
+    })
+    data = json.loads(result)
+    if data.get("success"):
+        print(f"Action #{action_id} cancelled.")
+        return
+    else:
+        error = data.get("error", {})
+        print(f"Error cancelling action: {error.get('message', str(data))}", file=sys.stderr)
+        sys.exit(1)
 
 
 def _handle_person_add(provider, args) -> None:

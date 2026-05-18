@@ -72,6 +72,16 @@ def mock_provider(temp_storage_path):
             })
         elif action == "remove":
             return json.dumps({"success": True})
+        elif action == "opportunity_action_plan":
+            return json.dumps({"success": True, "actions": [{"id": 1, "action_type": "create_automation", "title": "test", "status": "planned", "risk_level": "low", "confirmation_prompt": "?"}]})
+        elif action == "opportunity_action_list":
+            return json.dumps({"success": True, "actions": [{"id": 1, "action_type": "create_automation", "status": "planned", "title": "test"}]})
+        elif action == "opportunity_action_confirm":
+            return json.dumps({"success": True, "action": {"id": 7, "status": "confirmed", "title": "test"}})
+        elif action == "opportunity_action_execute":
+            return json.dumps({"success": True, "status": "completed", "message": "ok", "result": {}})
+        elif action == "opportunity_action_cancel":
+            return json.dumps({"success": True, "action": {"id": 7, "status": "cancelled"}})
         return json.dumps({"error": "Unknown action"})
 
     prov.handle_tool_call = MagicMock(side_effect=mock_tool_call)
@@ -230,3 +240,139 @@ class TestCLIStatsOutput:
         captured = capsys.readouterr()
         # Output should contain total and/or category info
         assert len(captured.out) > 0 or len(captured.err) == 0
+
+
+class TestCLIOpportunityActions:
+    """CLI opportunity actions commands call provider correctly."""
+
+    def test_actions_plan_calls_provider(self, cli_module, mock_provider):
+        """actions plan should call provider.opportunity_action_plan."""
+        args = argparse.Namespace(
+            opportunity_id=42,
+        )
+
+        cli_module._handle_actions_plan(mock_provider, args)
+
+        mock_provider.handle_tool_call.assert_called()
+        call_args = mock_provider.handle_tool_call.call_args[0][1]
+        assert call_args["action"] == "opportunity_action_plan"
+        assert call_args["opportunity_id"] == 42
+
+    def test_actions_list_calls_provider(self, cli_module, mock_provider):
+        """actions list should call provider.opportunity_action_list."""
+        args = argparse.Namespace(
+            opportunity_id=42,
+        )
+
+        cli_module._handle_actions_list(mock_provider, args)
+
+        mock_provider.handle_tool_call.assert_called()
+        call_args = mock_provider.handle_tool_call.call_args[0][1]
+        assert call_args["action"] == "opportunity_action_list"
+        assert call_args["opportunity_id"] == 42
+
+    def test_actions_list_without_opportunity_id(self, cli_module, mock_provider):
+        """actions list without --opportunity-id should not include key."""
+        args = argparse.Namespace(
+            opportunity_id=None,
+        )
+
+        cli_module._handle_actions_list(mock_provider, args)
+
+        mock_provider.handle_tool_call.assert_called()
+        call_args = mock_provider.handle_tool_call.call_args[0][1]
+        assert call_args["action"] == "opportunity_action_list"
+        assert "opportunity_id" not in call_args
+
+    def test_actions_confirm_calls_provider(self, cli_module, mock_provider):
+        """actions confirm should call provider.opportunity_action_confirm."""
+        args = argparse.Namespace(action_id=7)
+
+        cli_module._handle_actions_confirm(mock_provider, args)
+
+        mock_provider.handle_tool_call.assert_called()
+        call_args = mock_provider.handle_tool_call.call_args[0][1]
+        assert call_args["action"] == "opportunity_action_confirm"
+        assert call_args["action_id"] == 7
+        assert call_args["confirm"] is True
+
+    def test_actions_execute_without_yes_prompts(self, cli_module, mock_provider):
+        """actions execute without --yes should pass confirm=false to provider."""
+        args = argparse.Namespace(action_id=7, yes=False)
+
+        cli_module._handle_actions_execute(mock_provider, args)
+
+        mock_provider.handle_tool_call.assert_called()
+        calls = mock_provider.handle_tool_call.call_args_list
+        execute_call = calls[-1][0][1]
+        assert execute_call["action"] == "opportunity_action_execute"
+        assert execute_call["confirm"] is False
+
+    def test_actions_execute_with_yes_auto_confirms(self, cli_module, mock_provider):
+        """actions execute --yes should pass confirm=true to provider."""
+        args = argparse.Namespace(action_id=7, yes=True)
+
+        cli_module._handle_actions_execute(mock_provider, args)
+
+        mock_provider.handle_tool_call.assert_called()
+        calls = mock_provider.handle_tool_call.call_args_list
+        execute_call = calls[-1][0][1]
+        assert execute_call["action"] == "opportunity_action_execute"
+        assert execute_call["confirm"] is True
+
+    def test_actions_cancel_calls_provider(self, cli_module, mock_provider):
+        """actions cancel should call provider.opportunity_action_cancel."""
+        args = argparse.Namespace(action_id=7)
+
+        cli_module._handle_actions_cancel(mock_provider, args)
+
+        mock_provider.handle_tool_call.assert_called()
+        call_args = mock_provider.handle_tool_call.call_args[0][1]
+        assert call_args["action"] == "opportunity_action_cancel"
+        assert call_args["action_id"] == 7
+
+    def test_actions_execute_needs_setup_exit_code_0(self, cli_module, mock_provider):
+        """needs_setup should exit with code 0 per spec section 13.2 rule 4."""
+        original_handle = mock_provider.handle_tool_call
+
+        def needs_setup_mock(tool_name, args, **kwargs):
+            if args.get("action") == "opportunity_action_confirm":
+                return json.dumps({"success": True})
+            if args.get("action") == "opportunity_action_execute":
+                return json.dumps({
+                    "success": False,
+                    "status": "needs_setup",
+                    "message": "当前缺少 automation.create，暂时不能直接创建自动化。",
+                    "missing_capabilities": ["automation.create"],
+                })
+            return original_handle(tool_name, args, **kwargs)
+
+        mock_provider.handle_tool_call = MagicMock(side_effect=needs_setup_mock)
+        args = argparse.Namespace(action_id=7, yes=True)
+
+        try:
+            cli_module._handle_actions_execute(mock_provider, args)
+        except SystemExit as e:
+            pytest.fail(f"needs_setup should exit with code 0, got {e.code}")
+
+    def test_actions_execute_illegal_state_exit_code_1(self, cli_module, mock_provider):
+        """Illegal state transition should exit with code 1 per spec section 13.2 rule 5."""
+        original_handle = mock_provider.handle_tool_call
+
+        def blocked_mock(tool_name, args, **kwargs):
+            if args.get("action") == "opportunity_action_confirm":
+                return json.dumps({"success": True})
+            if args.get("action") == "opportunity_action_execute":
+                return json.dumps({
+                    "success": False,
+                    "status": "blocked",
+                    "message": "Action not in confirmable state",
+                })
+            return original_handle(tool_name, args, **kwargs)
+
+        mock_provider.handle_tool_call = MagicMock(side_effect=blocked_mock)
+        args = argparse.Namespace(action_id=7, yes=True)
+
+        with pytest.raises(SystemExit) as exc:
+            cli_module._handle_actions_execute(mock_provider, args)
+        assert exc.value.code == 1

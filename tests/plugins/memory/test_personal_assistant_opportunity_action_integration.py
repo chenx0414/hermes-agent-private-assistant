@@ -228,6 +228,13 @@ class TestOpportunityActionToolIntegration:
         assert result["success"] is True
         assert result["status"] == "completed"
 
+        # Per spec: completed action should mark opportunity as completed
+        updated_opp = provider._opportunity_repo.get(opp_id)
+        assert updated_opp is not None
+        assert updated_opp.status == "completed", (
+            f"Expected opportunity status 'completed', got '{updated_opp.status}'"
+        )
+
     def test_opportunity_action_execute_without_confirm_returns_prompt(self, provider, create_opportunity):
         """opportunity_action_execute without confirm should return prompt."""
         from plugins.memory.personal_assistant.opportunity_actions import OpportunityActionCandidate
@@ -286,6 +293,13 @@ class TestOpportunityActionToolIntegration:
         assert result["success"] is False
         assert result["status"] == "needs_setup"
         assert "automation.create" in str(result.get("missing_capabilities", []))
+
+        # Per spec: needs_setup should mark opportunity as accepted
+        updated_opp = provider._opportunity_repo.get(opp_id)
+        assert updated_opp is not None
+        assert updated_opp.status == "accepted", (
+            f"Expected opportunity status 'accepted' after needs_setup, got '{updated_opp.status}'"
+        )
 
     def test_opportunity_action_cancel(self, provider, create_opportunity):
         """opportunity_action_cancel should cancel an action."""

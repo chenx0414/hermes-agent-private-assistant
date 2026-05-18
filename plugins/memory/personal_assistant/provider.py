@@ -3480,8 +3480,10 @@ class PersonalAssistantProvider(MemoryProvider):
         result = self._action_executor.execute(action, self._action_repo)
 
         # Per spec section 10.2: update opportunity status to match action status
-        if result.success and result.status == "completed":
+        if result.status == "completed":
             self._opportunity_repo.complete(result.opportunity_id)
+        elif result.status == "needs_setup":
+            self._opportunity_repo.accept(result.opportunity_id)
 
         # Build response
         response = {

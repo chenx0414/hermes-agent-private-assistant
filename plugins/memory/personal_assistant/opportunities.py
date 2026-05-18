@@ -466,6 +466,7 @@ class OpportunityEngine:
         """Get a single contextual suggestion for prefetch injection.
 
         Per spec section 6.3: Dynamic injection flow.
+        Per spec section 15.1: only inject if opportunity is relevant to query.
         """
         if self.repository is None:
             return None
@@ -473,11 +474,16 @@ class OpportunityEngine:
         if now is None:
             now = datetime.now(timezone.utc)
 
+        # Per spec 15.1: generic queries should not trigger injection
+        # Check if query is too generic before scanning opportunities
+        if not query or self._is_generic_query(query):
+            return None
+
         # Per spec 15.1: strict conditions for injection
-        # Get top opportunity
+        # Get top opportunities
         active = self.repository.list_active(
             owner_user_id,
-            limit=1,
+            limit=5,  # Get more to filter by relevance
             now=now,
         )
 
@@ -490,9 +496,82 @@ class OpportunityEngine:
             if opp.risk_level == "high":
                 continue
 
+            # Per spec 15.1: check query relevance
+            # Only inject if opportunity is related to the query
+            if not self._is_opportunity_relevant_to_query(opp, query):
+                continue
+
             return self.formatter.format_contextual_suggestion(opp)
 
         return None
+
+    def _is_generic_query(self, query: str) -> bool:
+        """Check if query is too generic for opportunity injection.
+
+        Per spec section 15.1: generic queries like weather should not trigger.
+        """
+        generic_patterns = {
+            "天气", "weather", "temperature", "温度",
+            "你好", "hi", "hello", "hey",
+            "什么", "what is", "what's",
+            "时间", "time", "现在几点",
+        }
+        query_lower = query.lower()
+        # If query is short and matches generic patterns only
+        if len(query) < 10:
+            for pattern in generic_patterns:
+                if pattern in query_lower:
+                    return True
+        return False
+
+    def _is_opportunity_relevant_to_query(
+        self,
+        opp: Opportunity,
+        query: str,
+    ) -> bool:
+        """Check if opportunity is relevant to the query.
+
+        Per spec section 15.1: opportunity subject/text should relate to query.
+        """
+        # Extract opportunity text fields
+        opp_text = " ".join([
+            opp.title or "",
+            opp.reason or "",
+            opp.suggestion or "",
+        ]).lower()
+
+        query_lower = query.lower()
+
+        # Tokenize query (simple word splitting)
+        query_words = set(w.strip() for w in query_lower.split() if len(w.strip()) >= 2)
+
+        # Check for keyword overlap
+        # Must have at least 1 significant word match
+        significant_matches = 0
+        for word in query_words:
+            # Skip common words
+            if word in {"的", "是", "在", "我", "有", "和", "the", "a", "an", "is", "are", "to", "of", "for"}:
+                continue
+            if word in opp_text:
+                significant_matches += 1
+
+        # Also check opportunity type relevance
+        # capability_gap related to tools/platforms
+        # habit_automation related to recurring tasks
+        # forgotten_intent related to plans/goals
+        # progress_check related to projects/goals
+        opportunity_keywords = {
+            "capability_gap": {"calendar", "email", "github", "tool", "功能", "工具", "日历", "邮件", "github"},
+            "habit_automation": {"weekly", "daily", "recurring", "habit", "每周", "每天", "习惯", "自动化"},
+            "forgotten_intent": {"plan", "goal", "intention", "计划", "目标", "打算", "想", "要"},
+            "progress_check": {"project", "goal", "progress", "项目", "目标", "进度", "完成"},
+        }
+
+        opp_type_keywords = opportunity_keywords.get(opp.opportunity_type, set())
+        type_match = bool(query_words & opp_type_keywords)
+
+        # Require either keyword overlap or type relevance
+        return significant_matches >= 1 or type_match
 
     def _filter_by_threshold(
         self,

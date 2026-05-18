@@ -296,8 +296,10 @@ class HabitAutomationDetector:
             if self._has_periodicity(content):
                 habit_memories.append(memory)
 
-        if len(habit_memories) >= 2:
-            # Multiple similar habits - good candidate for automation
+        if len(habit_memories) >= 1:
+            # Note: with current stream model, habits may collapse into single current version.
+            # So we trigger on >= 1 strong periodicity pattern instead of >= 2.
+            # Confidence is adjusted based on count.
             candidate = self._create_automation_opportunity(habit_memories, context)
             if candidate:
                 candidates.append(candidate)
@@ -339,6 +341,10 @@ class HabitAutomationDetector:
             else:
                 periodicity = "periodic"
 
+            # Adjust confidence based on habit count
+            # With >= 1 requirement, single habits get lower confidence
+            confidence = 0.75 if len(memories) >= 2 else 0.6
+
             return OpportunityCandidate(
                 opportunity_key=generate_opportunity_key(
                     opportunity_type="habit_automation",
@@ -349,14 +355,14 @@ class HabitAutomationDetector:
                 ),
                 opportunity_type="habit_automation",
                 title=f"建议创建{periodicity}自动化",
-                reason=f"你多次执行相似的{periodicity}行为，这可能是自动化的好机会。",
+                reason=f"你表达了{periodicity}行为模式，这可能是自动化的好机会。",
                 suggestion=f"我可以帮你创建一个{periodicity}自动化提醒，简化你的工作流程。",
                 subject_kind="workflow",
                 source_stream_ids=stream_ids,
                 evidence=evidence,
                 suggested_action="create_recurring_reminder",
                 action_level=1,
-                confidence=0.75,
+                confidence=confidence,
                 utility=0.8,
                 urgency=0.5,
                 intrusiveness=0.2,
@@ -473,8 +479,16 @@ class ForgottenIntentDetector:
         try:
             # Handle ISO format
             if "T" in recorded_str:
-                return datetime.fromisoformat(recorded_str.replace("Z", "+00:00"))
-            return None
+                dt = datetime.fromisoformat(recorded_str.replace("Z", "+00:00"))
+            else:
+                # Handle SQLite format "2026-05-18 04:09:50" -> add T and timezone
+                dt = datetime.fromisoformat(recorded_str.replace(" ", "T") + "+00:00")
+
+            # Ensure timezone-aware (compare with context.now which is UTC-aware)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+
+            return dt
         except Exception:
             return None
 
@@ -625,8 +639,16 @@ class ProgressCheckDetector:
 
         try:
             if "T" in recorded_str:
-                return datetime.fromisoformat(recorded_str.replace("Z", "+00:00"))
-            return None
+                dt = datetime.fromisoformat(recorded_str.replace("Z", "+00:00"))
+            else:
+                # Handle SQLite format "2026-05-18 04:09:50" -> add T and timezone
+                dt = datetime.fromisoformat(recorded_str.replace(" ", "T") + "+00:00")
+
+            # Ensure timezone-aware (compare with context.now which is UTC-aware)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+
+            return dt
         except Exception:
             return None
 

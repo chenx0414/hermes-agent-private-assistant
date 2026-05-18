@@ -292,23 +292,26 @@ def run_smoke_test():
                 exec_result = real_provider.opportunity_action_execute(
                     action_id=real_action["id"], confirm=True
                 )
-                print(f"    Real cron execute: status={exec_result.get('status')}")
+                assert exec_result["status"] == "completed", (
+                    f"croniter available but execute returned {exec_result.get('status')}: {exec_result.get('message')}"
+                )
+                assert exec_result["success"] is True
 
-                if exec_result["status"] == "completed":
-                    result_data = exec_result.get("result", {})
-                    print(f"    Cron job ID: {result_data.get('cron_job_id')}")
-                    print(f"    Next run: {result_data.get('next_run_at')}")
-                    cron_jobs_path = Path(real_temp_dir) / "cron" / "jobs.json"
-                    assert cron_jobs_path.exists(), f"Expected {cron_jobs_path}"
-                    with open(cron_jobs_path) as f:
-                        cron_data = json.load(f)
-                    job_ids = [j["id"] for j in cron_data.get("jobs", [])]
-                    assert result_data.get("cron_job_id") in job_ids, (
-                        f"Cron job not found in {cron_jobs_path}"
-                    )
-                    print(f"    Verified in {cron_jobs_path}")
-                else:
-                    print(f"    Unexpected with croniter: {exec_result.get('status')}")
+                result_data = exec_result.get("result", {})
+                assert result_data.get("cron_job_id"), "Missing cron_job_id in result"
+                assert result_data.get("next_run_at"), "Missing next_run_at in result"
+                print(f"    Cron job ID: {result_data.get('cron_job_id')}")
+                print(f"    Next run: {result_data.get('next_run_at')}")
+
+                cron_jobs_path = Path(real_temp_dir) / "cron" / "jobs.json"
+                assert cron_jobs_path.exists(), f"Expected {cron_jobs_path}"
+                with open(cron_jobs_path) as f:
+                    cron_data = json.load(f)
+                job_ids = [j["id"] for j in cron_data.get("jobs", [])]
+                assert result_data.get("cron_job_id") in job_ids, (
+                    f"Cron job not found in {cron_jobs_path}"
+                )
+                print(f"    Verified in {cron_jobs_path}")
             else:
                 # Without croniter: adapter unavailable + needs_setup
                 real_provider._opportunity_repo._conn.execute("""

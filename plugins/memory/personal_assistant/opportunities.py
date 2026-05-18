@@ -533,7 +533,7 @@ class OpportunityEngine:
         """Check if opportunity is relevant to the query.
 
         Per spec section 15.1: opportunity subject/text should relate to query.
-        Uses substring matching to handle both English and Chinese queries.
+        Uses n-gram sliding window for Chinese to handle common question patterns.
         """
         # Extract opportunity text fields
         opp_text = " ".join([
@@ -544,20 +544,31 @@ class OpportunityEngine:
 
         query_lower = query.lower()
 
-        # For Chinese queries, use substring matching instead of tokenization
-        # Extract Chinese character sequences (2+ chars) from query
-        chinese_pattern = re.compile(r"[一-鿿]{2,}")
-        chinese_phrases = set(chinese_pattern.findall(query_lower))
+        # Extract Chinese keywords using n-gram sliding window (2-4 chars)
+        # This handles queries like "论文进度怎么样" by extracting
+        # "论文", "论文进", "论文进度", "进度", "进度怎", "进度怎么样", etc.
+        chinese_keywords = set()
+        # Remove question endings first
+        query_clean = query_lower
+        for suffix in ["怎么样", "如何", "吗", "呢", "好不好", "有没有"]:
+            if query_clean.endswith(suffix):
+                query_clean = query_clean[:-len(suffix)]
+
+        # Extract n-grams (2-4 characters)
+        for length in [2, 3, 4]:
+            for i in range(len(query_clean) - length + 1):
+                chunk = query_clean[i:i + length]
+                # Only include if it contains Chinese characters
+                if re.search(r"[一-鿿]", chunk):
+                    chinese_keywords.add(chunk)
 
         # Tokenize English words (simple word splitting)
         english_words = set(w.strip() for w in query_lower.split() if len(w.strip()) >= 2)
 
         # Check for keyword overlap using substring matching
-        # For Chinese: check if any Chinese phrase appears in opportunity text
-        # For English: check if any word appears in opportunity text
         significant_matches = 0
-        for phrase in chinese_phrases:
-            if phrase in opp_text:
+        for keyword in chinese_keywords:
+            if keyword in opp_text:
                 significant_matches += 1
         for word in english_words:
             # Skip common words
@@ -567,10 +578,6 @@ class OpportunityEngine:
                 significant_matches += 1
 
         # Also check opportunity type relevance with expanded Chinese keywords
-        # capability_gap related to tools/platforms
-        # habit_automation related to recurring tasks
-        # forgotten_intent related to plans/goals
-        # progress_check related to projects/goals
         opportunity_keywords = {
             "capability_gap": {
                 "calendar", "email", "github", "tool", "功能", "工具", "日历", "邮件",
@@ -586,16 +593,16 @@ class OpportunityEngine:
             },
             "progress_check": {
                 "project", "goal", "progress", "项目", "目标", "进度", "完成",
-                "论文", "工作", "任务", "怎么样", "如何",
+                "论文", "工作", "任务",
             },
         }
 
         opp_type_keywords = opportunity_keywords.get(opp.opportunity_type, set())
 
-        # Check type match: either Chinese phrases or English words
+        # Check type match: either Chinese n-grams or English words
         type_match = False
-        for phrase in chinese_phrases:
-            if phrase in opp_type_keywords:
+        for keyword in chinese_keywords:
+            if keyword in opp_type_keywords:
                 type_match = True
                 break
         if not type_match:

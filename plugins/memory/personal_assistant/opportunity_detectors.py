@@ -322,6 +322,7 @@ class HabitAutomationDetector:
         # Check if automation.create is available
         capabilities: CapabilitySnapshot | None = None
         available_caps: tuple[str, ...] = ()
+        required_caps: tuple[str, ...] = ("automation.create",)
         missing_caps: tuple[str, ...] = ("automation.create",)
 
         if hasattr(context, "capabilities") and context.capabilities:
@@ -378,6 +379,7 @@ class HabitAutomationDetector:
             urgency=0.5,
             intrusiveness=0.2,
             risk_level="low",
+            required_capabilities=required_caps,
             available_capabilities=available_caps,
             missing_capabilities=missing_caps,
         )

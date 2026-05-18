@@ -263,18 +263,31 @@ class MemoryManager:
 
     # -- System prompt -------------------------------------------------------
 
-    def build_system_prompt(self) -> str:
+    def build_system_prompt(self, session_id: str = "") -> str:
         """Collect system prompt blocks from all providers.
 
         Returns combined text, or empty string if no providers contribute.
         Each non-empty block is labeled with the provider name.
+
+        If session_id is provided, it is passed to providers that accept it
+        (e.g., persona-aware providers use it to resolve session-level persona).
         """
         blocks = []
         for provider in self._providers:
             try:
-                block = provider.system_prompt_block()
+                block = provider.system_prompt_block(session_id=session_id)
                 if block and block.strip():
                     blocks.append(block)
+            except TypeError:
+                try:
+                    block = provider.system_prompt_block()
+                    if block and block.strip():
+                        blocks.append(block)
+                except Exception as e:
+                    logger.warning(
+                        "Memory provider '%s' system_prompt_block() failed: %s",
+                        provider.name, e,
+                    )
             except Exception as e:
                 logger.warning(
                     "Memory provider '%s' system_prompt_block() failed: %s",

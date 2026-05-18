@@ -4720,7 +4720,7 @@ class AIAgent:
         # External memory provider system prompt block (additive to built-in)
         if self._memory_manager:
             try:
-                _ext_mem_block = self._memory_manager.build_system_prompt()
+                _ext_mem_block = self._memory_manager.build_system_prompt(session_id=self.session_id or "")
                 if _ext_mem_block:
                     prompt_parts.append(_ext_mem_block)
             except Exception:

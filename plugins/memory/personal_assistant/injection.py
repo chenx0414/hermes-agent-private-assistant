@@ -38,6 +38,8 @@ class MemoryInjectionConfig:
     max_results: int = 5
     candidate_limit: int = 8
     min_score: float = 30.0
+    persona_category_weights: dict[str, float] = field(default_factory=dict)
+    persona_subject_kind_weights: dict[str, float] = field(default_factory=dict)
     max_chars: int = 1200
     max_line_chars: int = 220
     focus_ttl_turns: int = 6
@@ -761,6 +763,33 @@ class MemoryInjectionManager:
         self._formatter = MemoryInjectionFormatter()
         self._focus_tracker = SessionFocusTracker(self._config)
 
+    def configure_for_persona(
+        self,
+        category_weights: dict[str, float] | None = None,
+        subject_kind_weights: dict[str, float] | None = None,
+        dynamic_limit: int | None = None,
+    ) -> None:
+        """Reconfigure injection manager for persona-aware scoring.
+
+        Per spec section 11.3/11.4: updates config with persona category
+        and subject kind weights so the decide() method applies the
+        correct boosts/penalties and dynamic limits.
+
+        Caller should invoke this before each build_context() call when
+        the effective persona may change between sessions or turns.
+        The focus_tracker state is preserved across reconfiguration.
+        """
+        updates: dict[str, Any] = {}
+        if category_weights is not None:
+            updates["persona_category_weights"] = category_weights
+        if subject_kind_weights is not None:
+            updates["persona_subject_kind_weights"] = subject_kind_weights
+        if dynamic_limit is not None:
+            updates["max_results"] = dynamic_limit
+        if updates:
+            self._config = dataclasses.replace(self._config, **updates)
+            self._policy = MemoryInjectionPolicy(self._config)
+
     def build_context(
         self,
         *,
@@ -861,6 +890,31 @@ class MemoryInjectionManager:
 
         if not filtered:
             return MemoryInjectionDecision(False, reason="no_relevant_results")
+
+        # Apply persona category boost (spec section 11.3)
+        if self._config.persona_category_weights:
+            boosted = []
+            for r in filtered:
+                cat = r.category_code or ""
+                weight = self._config.persona_category_weights.get(cat, 0.0)
+                # Use strong/medium boost based on weight value
+                if weight >= 0.8:
+                    r = dataclasses.replace(r, score=r.score + 15.0)
+                elif weight >= 0.5:
+                    r = dataclasses.replace(r, score=r.score + 8.0)
+                elif weight < 0.2 and r.score < 50:
+                    r = dataclasses.replace(r, score=r.score - 5.0)
+                boosted.append(r)
+            filtered = boosted
+            # Re-sort by adjusted score
+            filtered.sort(key=lambda r: r.score, reverse=True)
+
+        # Apply persona-specific dynamic limit (spec section 11.4)
+        effective_max = self._config.max_results
+        if self._config.persona_category_weights:
+            from .personas import get_builtin_profile
+            # Dynamic limit is already applied through max_results;
+            # caller sets persona-specific limit before calling build_context
 
         # Format
         context = self._formatter.format(

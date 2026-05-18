@@ -1291,6 +1291,62 @@ class PersonalAssistantProvider(MemoryProvider):
 
         return base
 
+    def _resolve_persona_injection_weights(
+        self, session_id: str
+    ) -> dict | None:
+        """Resolve current persona weights for dynamic injection and opportunities.
+
+        Returns dict with category_weights, subject_kind_weights,
+        opportunity_type_weights, action_preferences, dynamic_limit,
+        and persona_key, or None if persona is disabled/unavailable.
+        """
+        if not self._persona_enabled or self._persona_repo is None:
+            return None
+        try:
+            owner_id = self._get_default_user_id()
+            effective = self._persona_repo.get_effective_persona(owner_id, session_id)
+            if effective is None:
+                return None
+            persona_key = effective["persona_key"]
+            profile = get_builtin_profile(persona_key)
+            if profile is None:
+                return None
+            return {
+                "category_weights": dict(profile.policy.dynamic_category_weights),
+                "subject_kind_weights": dict(profile.policy.dynamic_subject_kind_weights),
+                "opportunity_type_weights": dict(profile.policy.opportunity_type_weights),
+                "action_preferences": dict(profile.policy.action_preferences),
+                "dynamic_limit": profile.policy.dynamic_limit,
+                "persona_key": persona_key,
+            }
+        except Exception:
+            logger.debug("Persona resolution for injection failed", exc_info=True)
+            return None
+
+    @staticmethod
+    def _apply_persona_opportunity_boost(
+        suggestions: list[dict],
+        persona_weights: dict,
+    ) -> None:
+        """Apply persona opportunity_type_weights as score boost to suggestions in-place.
+
+        Per spec section 12: strongly aligned types (+0.15), medium (+0.08),
+        weak mismatch (-0.05). Re-sorts by adjusted score.
+        """
+        type_weights = persona_weights.get("opportunity_type_weights", {})
+        if not type_weights:
+            return
+        for s in suggestions:
+            opp_type = s.get("opportunity_type", "")
+            weight = type_weights.get(opp_type, 0.0)
+            if weight >= 0.8:
+                s["score"] = min(1.0, s.get("score", 0.5) + 0.15)
+            elif weight >= 0.5:
+                s["score"] = min(1.0, s.get("score", 0.5) + 0.08)
+            elif weight < 0.2:
+                s["score"] = max(0.0, s.get("score", 0.5) - 0.05)
+        suggestions.sort(key=lambda s: s.get("score", 0.0), reverse=True)
+
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         """Prefetch relevant memories and opportunity suggestions for context injection.
 
@@ -1301,13 +1357,25 @@ class PersonalAssistantProvider(MemoryProvider):
             return ""
 
         result_parts = []
+        sid = session_id or self._session_id
+
+        # Resolve persona weights for this turn
+        persona_weights = self._resolve_persona_injection_weights(sid)
 
         # Build memory context via MemoryInjectionManager
         if self._injection_manager is not None:
             try:
+                # Configure persona weights for injection (spec section 11.3)
+                if persona_weights is not None:
+                    self._injection_manager.configure_for_persona(
+                        category_weights=persona_weights["category_weights"],
+                        subject_kind_weights=persona_weights["subject_kind_weights"],
+                        dynamic_limit=persona_weights["dynamic_limit"],
+                    )
+
                 memory_context = self._injection_manager.build_context(
                     query=query,
-                    session_id=session_id or self._session_id,
+                    session_id=sid,
                     locale=self._locale,
                     turn_number=self._turn_count,
                 )
@@ -1324,6 +1392,13 @@ class PersonalAssistantProvider(MemoryProvider):
                     owner_user_id=owner_id,
                     query=query,
                 )
+
+                # Apply persona opportunity type weight boost (spec section 12)
+                if suggestion and persona_weights is not None:
+                    self._apply_persona_opportunity_boost(
+                        [suggestion], persona_weights
+                    )
+
                 if suggestion:
                     injection_text = self._opportunity_engine.formatter.format_injection_text(
                         [suggestion],
@@ -1591,6 +1666,8 @@ class PersonalAssistantProvider(MemoryProvider):
                                 "opportunity_action_plan", "opportunity_action_list",
                                 "opportunity_action_confirm", "opportunity_action_execute",
                                 "opportunity_action_cancel",
+                                "persona_list", "persona_get", "persona_set",
+                                "persona_update_style", "persona_preview",
                             ],
                             "description": get_tool_description(f"action_{{action}}", self._locale)
                             if False
@@ -1714,6 +1791,24 @@ class PersonalAssistantProvider(MemoryProvider):
                         "dry_run": {
                             "type": "boolean",
                             "description": "Plan or validate without executing",
+                        },
+                        # Persona action params (spec section 14.1)
+                        "persona_key": {
+                            "type": "string",
+                            "description": "Persona key: ai_companion, life_manager, intern (persona_get/set/update_style/preview)",
+                        },
+                        "style": {
+                            "type": "object",
+                            "description": "Style overrides dict with fields: tone, verbosity, initiative, user_address, closeness (persona_update_style)",
+                        },
+                        "scope": {
+                            "type": "string",
+                            "enum": ["default", "session", "next_session"],
+                            "description": "Scope for persona_set: default or session (persona_set)",
+                        },
+                        "include_inactive": {
+                            "type": "boolean",
+                            "description": "Include inactive personas in list (persona_list)",
                         },
                     },
                     "required": ["action"],
@@ -2301,6 +2396,13 @@ class PersonalAssistantProvider(MemoryProvider):
                 opportunity_type=opportunity_type,
             )
 
+            # Apply persona opportunity type weight boost (spec section 12)
+            persona_weights = self._resolve_persona_injection_weights(
+                self._session_id
+            )
+            if persona_weights is not None and suggestions:
+                self._apply_persona_opportunity_boost(suggestions, persona_weights)
+
             result["success"] = True
             result["suggestions"] = suggestions
             result["opportunities"] = suggestions  # Alias
@@ -2455,6 +2557,11 @@ class PersonalAssistantProvider(MemoryProvider):
             limit=limit,
             opportunity_type=opportunity_type,
         )
+
+        # Apply persona opportunity type weight boost (spec section 12)
+        persona_weights = self._resolve_persona_injection_weights(self._session_id)
+        if persona_weights is not None and suggestions:
+            self._apply_persona_opportunity_boost(suggestions, persona_weights)
 
         return json.dumps({
             "success": True,
@@ -3520,6 +3627,13 @@ class PersonalAssistantProvider(MemoryProvider):
             if not persona_key:
                 return json.dumps({"success": False, "error": "persona_key required"})
 
+            if not self._check_persona_exists(persona_key):
+                return json.dumps({
+                    "success": False,
+                    "error": "persona_not_found",
+                    "message": f"Persona '{persona_key}' does not exist",
+                })
+
             if apply_now:
                 return json.dumps({
                     "success": False,
@@ -3572,6 +3686,14 @@ class PersonalAssistantProvider(MemoryProvider):
 
             if not persona_key:
                 return json.dumps({"success": False, "error": "persona_key required"})
+
+            if not self._check_persona_exists(persona_key):
+                return json.dumps({
+                    "success": False,
+                    "error": "persona_not_found",
+                    "message": f"Persona '{persona_key}' does not exist",
+                })
+
             if not style:
                 return json.dumps({"success": False, "error": "style required"})
 
@@ -3616,6 +3738,13 @@ class PersonalAssistantProvider(MemoryProvider):
 
             if not persona_key:
                 return json.dumps({"success": False, "error": "persona_key required"})
+
+            if not self._check_persona_exists(persona_key):
+                return json.dumps({
+                    "success": False,
+                    "error": "persona_not_found",
+                    "message": f"Persona '{persona_key}' does not exist",
+                })
 
             profile = get_builtin_profile(persona_key)
             if profile is None:
@@ -3669,6 +3798,12 @@ class PersonalAssistantProvider(MemoryProvider):
             return json.loads(raw) if isinstance(raw, str) else raw
         except (json.JSONDecodeError, TypeError):
             return {}
+
+    def _check_persona_exists(self, persona_key: str) -> bool:
+        """Check if a persona exists in the database."""
+        if self._persona_repo is None:
+            return False
+        return self._persona_repo.get_persona(persona_key) is not None
 
     # Public API methods for opportunity actions
 

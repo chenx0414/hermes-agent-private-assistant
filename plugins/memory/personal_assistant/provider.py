@@ -1125,26 +1125,49 @@ class PersonalAssistantProvider(MemoryProvider):
         )
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
-        """Prefetch relevant memories using MemoryInjectionManager for context injection.
+        """Prefetch relevant memories and opportunity suggestions for context injection.
 
-        Per spec: docx/spec/动态记忆注入_spec.md section 11.2
+        Per spec: docx/spec/动态记忆注入_spec.md section 11.2 and
+        docx/spec/主动机会发现系统_spec.md section 15.2
         """
         if not self._initialized or not query:
             return ""
 
-        if self._injection_manager is None:
-            return ""
+        result_parts = []
 
-        try:
-            return self._injection_manager.build_context(
-                query=query,
-                session_id=session_id or self._session_id,
-                locale=self._locale,
-                turn_number=self._turn_count,
-            )
-        except Exception:
-            logger.debug("Personal assistant dynamic prefetch failed", exc_info=True)
-            return ""
+        # Build memory context via MemoryInjectionManager
+        if self._injection_manager is not None:
+            try:
+                memory_context = self._injection_manager.build_context(
+                    query=query,
+                    session_id=session_id or self._session_id,
+                    locale=self._locale,
+                    turn_number=self._turn_count,
+                )
+                if memory_context:
+                    result_parts.append(memory_context)
+            except Exception:
+                logger.debug("Personal assistant dynamic prefetch failed", exc_info=True)
+
+        # Add contextual opportunity suggestion per spec section 15.2
+        if self._opportunity_engine is not None:
+            try:
+                owner_id = self._get_default_user_id()
+                suggestion = self._opportunity_engine.get_contextual_suggestion(
+                    owner_user_id=owner_id,
+                    query=query,
+                )
+                if suggestion:
+                    injection_text = self._opportunity_engine.formatter.format_injection_text(
+                        [suggestion],
+                        locale=self._locale,
+                    )
+                    if injection_text:
+                        result_parts.append(injection_text)
+            except Exception:
+                logger.debug("Opportunity contextual suggestion failed", exc_info=True)
+
+        return "\n".join(result_parts)
 
     def _generate_suggestions(self, query: str) -> str:
         """Generate proactive suggestions based on user profile and query context."""
@@ -1394,7 +1417,11 @@ class PersonalAssistantProvider(MemoryProvider):
                     "properties": {
                         "action": {
                             "type": "string",
-                            "enum": ["add", "search", "list", "update", "remove", "suggest", "stats"],
+                            "enum": [
+                                "add", "search", "list", "update", "remove", "suggest", "stats",
+                                "opportunity_scan", "opportunity_list", "opportunity_dismiss",
+                                "opportunity_accept", "opportunity_snooze", "opportunity_complete",
+                            ],
                             "description": get_tool_description(f"action_{{action}}", self._locale)
                             if False
                             else "Action to perform",
@@ -1487,6 +1514,24 @@ class PersonalAssistantProvider(MemoryProvider):
                         "limit": {
                             "type": "integer",
                             "description": "Maximum number of results to return (search/list)",
+                        },
+                        "opportunity_id": {
+                            "type": "string",
+                            "description": "Opportunity ID for dismiss/accept/snooze/complete actions",
+                        },
+                        "opportunity_type": {
+                            "type": "string",
+                            "enum": ["capability_gap", "habit_automation", "forgotten_intent", "progress_check"],
+                            "description": "Filter opportunities by type (opportunity_list)",
+                        },
+                        "trigger": {
+                            "type": "string",
+                            "enum": ["explicit", "prefetch", "turn_start"],
+                            "description": "Context trigger for scoring (opportunity_list)",
+                        },
+                        "snooze_until": {
+                            "type": "string",
+                            "description": "ISO datetime to snooze opportunity until (opportunity_snooze)",
                         },
                     },
                     "required": ["action"],
@@ -1634,6 +1679,9 @@ class PersonalAssistantProvider(MemoryProvider):
                 "clarification_prompt": result["clarification_prompt"],
                 "candidates": result.get("candidates", []),
             })
+
+        # Trigger opportunity scan after successful add
+        self._trigger_opportunity_scan()
 
         return json.dumps({"success": True, "fact_id": result["fact_id"]})
 
@@ -1991,6 +2039,9 @@ class PersonalAssistantProvider(MemoryProvider):
         # Sync semantic index (per spec Section 9.3)
         self._sync_semantic_for_stream(current_version["stream_id"])
 
+        # Trigger opportunity scan after update
+        self._trigger_opportunity_scan(stream_id=current_version["stream_id"])
+
         return json.dumps({"success": True})
 
     def _action_remove(self, args: dict[str, Any]) -> str:
@@ -2010,30 +2061,65 @@ class PersonalAssistantProvider(MemoryProvider):
             return json.dumps({"error": "fact not found"})
 
         # Soft delete the stream
-        self._stream_repo.delete(version["stream_id"])
+        stream_id = version["stream_id"]
+        self._stream_repo.delete(stream_id)
 
         # Delete FTS rows for this stream (per spec section 10.6)
-        self._delete_fts_for_stream(version["stream_id"])
+        self._delete_fts_for_stream(stream_id)
 
         # Delete semantic embedding for this stream (per spec Section 9.3)
-        self._delete_semantic_for_stream(version["stream_id"])
+        self._delete_semantic_for_stream(stream_id)
+
+        # Invalidate opportunities related to this stream
+        if self._opportunity_repo is not None:
+            self._opportunity_repo.invalidate_by_stream(stream_id)
 
         return json.dumps({"success": True})
 
     def _action_suggest(self, args: dict[str, Any], locale: str) -> str:
-        """Get proactive suggestions via tool call."""
-        time_of_day = args.get("time_of_day", "")
-        day_of_week = args.get("day_of_week", "")
+        """Get proactive suggestions via tool call.
 
-        suggestion = self.get_proactive_suggestions(
-            time_of_day=time_of_day,
-            day_of_week=day_of_week,
-        )
+        Uses OpportunityEngine.list_suggestions() for new opportunity system,
+        with fallback to old get_proactive_suggestions() for backward compatibility.
+        """
+        result: dict[str, Any] = {"locale": locale}
 
-        return json.dumps({
-            "suggestion": suggestion,
-            "locale": locale,
-        })
+        # Try new opportunity system first
+        if self._opportunity_engine is not None:
+            owner_id = self._get_default_user_id()
+            limit = args.get("limit", 5)
+            opportunity_type = args.get("opportunity_type")
+
+            suggestions = self._opportunity_engine.list_suggestions(
+                owner_user_id=owner_id,
+                trigger="explicit",
+                limit=limit,
+                opportunity_type=opportunity_type,
+            )
+
+            result["success"] = True
+            result["suggestions"] = suggestions
+            result["opportunities"] = suggestions  # Alias
+            result["count"] = len(suggestions)
+            # Backward compatible: first suggestion as plain text
+            result["suggestion"] = suggestions[0].get("suggestion", "") if suggestions else ""
+
+            # Fall back to old system if no opportunities found
+            if not suggestions:
+                result["fallback"] = True
+
+        if not result.get("suggestions"):
+            # Fall back to old system
+            time_of_day = args.get("time_of_day", "")
+            day_of_week = args.get("day_of_week", "")
+            suggestion = self.get_proactive_suggestions(
+                time_of_day=time_of_day,
+                day_of_week=day_of_week,
+            )
+            result["suggestion"] = suggestion
+            result["success"] = True
+
+        return json.dumps(result)
 
     def _action_stats(self, args: dict[str, Any], locale: str) -> str:
         """Get memory statistics via tool call."""
@@ -2175,6 +2261,100 @@ class PersonalAssistantProvider(MemoryProvider):
             "suggestion": suggestions[0].get("suggestion", "") if suggestions else "",
         })
 
+    def _normalize_memory_for_opportunity(self, raw_row: dict) -> dict:
+        """Normalize current_memory_versions row to detector-expected format.
+
+        Transforms:
+        - summary/value_json -> content (plain text)
+        - category_id (int) -> category_code (string)
+        - recorded_at (SQLite format) -> ISO format with T separator
+
+        Per spec: Provider/Engine boundary must transform memory rows.
+        """
+        result = {
+            "stream_id": raw_row.get("stream_id"),
+            "version_id": raw_row.get("version_id"),
+            "owner_user_id": raw_row.get("owner_user_id"),
+        }
+
+        # Extract content from summary or value_json
+        content = raw_row.get("summary", "")
+        if not content:
+            value_json = raw_row.get("value_json", "")
+            if value_json:
+                try:
+                    parsed = json.loads(value_json)
+                    content = parsed.get("content", "")
+                except (json.JSONDecodeError, TypeError):
+                    pass
+        result["content"] = content
+
+        # Convert category_id (int) to category_code (string)
+        category_id = raw_row.get("category_id")
+        category_code = "general"  # Default
+        if category_id is not None:
+            category = self._category_repo.get_by_id(category_id)
+            if category:
+                category_code = category.get("code", "general")
+        result["category_id"] = category_code
+
+        # Convert recorded_at to ISO format with T separator
+        recorded_at = raw_row.get("recorded_at", "")
+        if recorded_at and "T" not in recorded_at:
+            # Convert SQLite format "2026-05-18 04:09:50" to ISO "2026-05-18T04:09:50"
+            recorded_at = recorded_at.replace(" ", "T")
+        result["recorded_at"] = recorded_at
+
+        return result
+
+    def _trigger_opportunity_scan(self, stream_id: int | None = None) -> int:
+        """Trigger opportunity scan after memory changes.
+
+        Per spec: Trigger opportunity scan after add/update.
+        Returns the number of opportunities found.
+        """
+        if self._opportunity_engine is None:
+            return 0
+
+        owner_id = self._get_default_user_id()
+
+        # Get memories (optionally filtered by stream_id)
+        if stream_id:
+            cursor = self._conn.execute(
+                """
+                SELECT * FROM current_memory_versions
+                WHERE owner_user_id = ? AND stream_id = ?
+                """,
+                (owner_id, stream_id)
+            )
+        else:
+            cursor = self._conn.execute(
+                """
+                SELECT * FROM current_memory_versions
+                WHERE owner_user_id = ?
+                """,
+                (owner_id,)
+            )
+        raw_memories = [dict(row) for row in cursor.fetchall()]
+
+        # Normalize to detector-expected format
+        memories = [self._normalize_memory_for_opportunity(row) for row in raw_memories]
+
+        # Create context
+        from datetime import datetime, timezone
+        from .opportunity_models import OpportunityContext
+
+        context = OpportunityContext(
+            owner_user_id=owner_id,
+            now=datetime.now(timezone.utc),
+            locale=self._locale,
+            capabilities=self._capability_registry.get_snapshot() if self._capability_registry else None,
+        )
+
+        # Scan and upsert
+        opportunities = self._opportunity_engine.scan_and_upsert(context, memories)
+        return len(opportunities)
+
     def _action_opportunity_scan(self, args: dict[str, Any], locale: str) -> str:
         """Handle opportunity_scan action - scan memories for opportunities.
 
@@ -2193,7 +2373,10 @@ class PersonalAssistantProvider(MemoryProvider):
             """,
             (owner_id,)
         )
-        memories = [dict(row) for row in cursor.fetchall()]
+        raw_memories = [dict(row) for row in cursor.fetchall()]
+
+        # Normalize to detector-expected format
+        memories = [self._normalize_memory_for_opportunity(row) for row in raw_memories]
 
         # Create context
         from datetime import datetime, timezone

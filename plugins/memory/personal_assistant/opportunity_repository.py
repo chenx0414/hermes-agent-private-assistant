@@ -305,6 +305,39 @@ class OpportunityRepository:
         )
         self._conn.commit()
 
+    def suppress_siblings(self, opportunity_id: int) -> int:
+        """Accept other pending opportunities of the same type.
+
+        Per spec: when one opportunity is acted upon, sibling opportunities
+        of the same type should be suppressed so the user doesn't see
+        duplicate suggestions. Returns count of suppressed siblings.
+        """
+        # Get the source opportunity to find its type
+        cursor = self._conn.execute(
+            "SELECT owner_user_id, opportunity_type FROM memory_opportunities WHERE id = ?",
+            (opportunity_id,)
+        )
+        row = cursor.fetchone()
+        if row is None:
+            return 0
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        self._conn.execute(
+            """
+            UPDATE memory_opportunities SET
+                status = 'accepted',
+                accepted_count = accepted_count + 1,
+                updated_at = ?
+            WHERE owner_user_id = ?
+              AND id != ?
+              AND status = 'pending'
+              AND opportunity_type = ?
+            """,
+            (now_iso, row["owner_user_id"], opportunity_id, row["opportunity_type"])
+        )
+        self._conn.commit()
+        return self._conn.total_changes
+
     def expire_due(self, owner_user_id: int, *, now: datetime) -> int:
         """Expire opportunities past their expires_at.
 

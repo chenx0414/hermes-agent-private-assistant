@@ -264,15 +264,33 @@ class TestOpportunityActionToolIntegration:
 
     def test_opportunity_action_execute_automation_missing_capability(self, provider, create_opportunity):
         """automation_create with missing capability returns needs_setup."""
+        import json
         from plugins.memory.personal_assistant.opportunity_actions import OpportunityActionCandidate
 
         opp_row, owner_user = create_opportunity
         opp_id = opp_row["id"]
+        owner_user_id = owner_user["id"]
+
+        # Create a second sibling opportunity of the same type
+        provider._opportunity_repo._conn.execute(
+            """INSERT INTO memory_opportunities (
+                owner_user_id, opportunity_key, opportunity_type, status,
+                title, reason, suggestion, suggested_action, score,
+                first_detected_at, last_detected_at
+            ) VALUES (?, ?, 'habit_automation', 'pending', ?, ?, ?, 'create_automation', ?, ?, ?)""",
+            (owner_user_id, f"sibling:{opp_id}", "另一个周记提醒", "另一个习惯", "建议", 0.7,
+             "2024-01-02T00:00:00+00:00", "2024-01-02T00:00:00+00:00")
+        )
+        provider._opportunity_repo._conn.commit()
+        sibling_cursor = provider._opportunity_repo._conn.execute(
+            "SELECT id FROM memory_opportunities WHERE opportunity_key = ?", (f"sibling:{opp_id}",)
+        )
+        sibling_id = sibling_cursor.fetchone()["id"]
 
         candidate = OpportunityActionCandidate(
             action_key=f"{opp_id}:create_automation:sha1:integ",
             opportunity_id=opp_id,
-            owner_user_id=owner_user["id"],
+            owner_user_id=owner_user_id,
             action_type="create_automation",
             title="每周日晚提醒",
             description="创建自动化",
@@ -301,8 +319,14 @@ class TestOpportunityActionToolIntegration:
             f"Expected opportunity status 'accepted' after needs_setup, got '{updated_opp.status}'"
         )
 
-        # Accepted opportunity should not appear in active list
-        import json
+        # Sibling opportunity of same type should also be suppressed
+        sibling_opp = provider._opportunity_repo.get(sibling_id)
+        assert sibling_opp is not None
+        assert sibling_opp.status == "accepted", (
+            f"Expected sibling status 'accepted' after suppression, got '{sibling_opp.status}'"
+        )
+
+        # Neither should appear in active list
         list_raw = provider.handle_tool_call("memory", {
             "action": "opportunity_list",
             "limit": 10,
@@ -311,7 +335,10 @@ class TestOpportunityActionToolIntegration:
         assert list_data["success"]
         active_ids = [o["id"] for o in list_data.get("opportunities", [])]
         assert opp_id not in active_ids, (
-            f"Accepted opportunity #{opp_id} should not appear in active list, got ids {active_ids}"
+            f"Accepted opportunity #{opp_id} should not appear in active list"
+        )
+        assert sibling_id not in active_ids, (
+            f"Suppressed sibling #{sibling_id} should not appear in active list"
         )
 
     def test_opportunity_action_cancel(self, provider, create_opportunity):

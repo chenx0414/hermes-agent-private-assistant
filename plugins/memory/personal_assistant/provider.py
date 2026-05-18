@@ -3482,8 +3482,10 @@ class PersonalAssistantProvider(MemoryProvider):
         # Per spec section 10.2: update opportunity status to match action status
         if result.status == "completed":
             self._opportunity_repo.complete(result.opportunity_id)
+            self._opportunity_repo.suppress_siblings(result.opportunity_id)
         elif result.status == "needs_setup":
             self._opportunity_repo.accept(result.opportunity_id)
+            self._opportunity_repo.suppress_siblings(result.opportunity_id)
 
         # Build response
         response = {

@@ -7,6 +7,10 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Protocol
 
+from .opportunity_action_adapters import (
+    AdapterExecutionResult,
+    OpportunityActionAdapterRegistry,
+)
 from .opportunity_actions import OpportunityAction, OpportunityActionExecutionResult
 
 
@@ -115,12 +119,19 @@ class OpportunityActionExecutor:
     def __init__(
         self,
         automation_adapter: AutomationAdapter | None = None,
+        adapter_registry: OpportunityActionAdapterRegistry | None = None,
     ) -> None:
-        """Initialize executor with optional adapter.
+        """Initialize executor with optional adapter and/or registry.
 
-        Per spec section 16.3: without adapter, automation.create is unavailable.
+        Per spec section 7.3: when adapter_registry is provided, it takes
+        priority over the legacy automation_adapter parameter.
+
+        Args:
+            automation_adapter: Legacy single-adapter parameter (optional).
+            adapter_registry: Registry of adapters by capability (optional).
         """
         self._automation_adapter = automation_adapter or NoopAutomationAdapter()
+        self._adapter_registry = adapter_registry
 
     def execute(
         self,
@@ -259,20 +270,28 @@ class OpportunityActionExecutor:
     ) -> OpportunityActionExecutionResult:
         """Execute automation_create mode.
 
-        Per spec section 10.2:
-        - Check if automation.create capability is available
-        - If missing: action.status = needs_setup
-        - If available: call adapter, action.status = completed
+        Per spec section 7.3:
+        - Check adapter_registry first for "automation.create" adapter
+        - Fall back to legacy self._automation_adapter
+        - If missing/unavailable: action.status = needs_setup
+        - If available: call adapter.execute(), map result to status
         """
-        # Check if automation adapter is available
-        if not self._automation_adapter.is_available():
-            # Mark as needs_setup
+        # Find adapter: registry first, then legacy
+        adapter = None
+        if self._adapter_registry is not None:
+            adapter = self._adapter_registry.get("automation.create")
+
+        if adapter is None:
+            # Use legacy adapter interface
+            return self._execute_automation_create_legacy(action, repo)
+
+        # Use registry adapter (OpportunityActionAdapter protocol)
+        if not adapter.is_available():
             repo.mark_needs_setup(
                 action.id,
                 missing_capabilities=["automation.create"],
                 result={"message": "automation.create capability not available"},
             )
-
             return OpportunityActionExecutionResult(
                 success=False,
                 status="needs_setup",
@@ -283,7 +302,82 @@ class OpportunityActionExecutor:
                 result={"message": "automation.create capability not available"},
             )
 
-        # Call adapter
+        try:
+            result = adapter.execute(action)
+
+            if result.success:
+                repo.mark_completed(action.id, result=dict(result.result))
+                return OpportunityActionExecutionResult(
+                    success=True,
+                    status="completed",
+                    message=result.message,
+                    action_id=action.id,
+                    opportunity_id=action.opportunity_id,
+                    result=dict(result.result),
+                )
+            elif result.status == "blocked":
+                repo.mark_blocked(
+                    action.id,
+                    error=dict(result.error) if result.error else {"code": "adapter_blocked"},
+                )
+                return OpportunityActionExecutionResult(
+                    success=False,
+                    status="blocked",
+                    message=result.message,
+                    action_id=action.id,
+                    opportunity_id=action.opportunity_id,
+                    error=dict(result.error) if result.error else {"code": "adapter_blocked"},
+                )
+            else:
+                repo.mark_failed(
+                    action.id,
+                    error=dict(result.error) if result.error else {"code": "adapter_failed"},
+                )
+                return OpportunityActionExecutionResult(
+                    success=False,
+                    status="failed",
+                    message=result.message,
+                    action_id=action.id,
+                    opportunity_id=action.opportunity_id,
+                    error=dict(result.error) if result.error else {"code": "adapter_failed"},
+                )
+
+        except Exception as e:
+            repo.mark_failed(
+                action.id,
+                error={"code": "adapter_exception", "message": str(e)},
+            )
+            return OpportunityActionExecutionResult(
+                success=False,
+                status="failed",
+                message=f"执行失败: {str(e)}",
+                action_id=action.id,
+                opportunity_id=action.opportunity_id,
+                error={"code": "adapter_exception", "message": str(e)},
+            )
+
+    def _execute_automation_create_legacy(
+        self,
+        action: OpportunityAction,
+        repo: Any,
+    ) -> OpportunityActionExecutionResult:
+        """Execute automation_create using legacy AutomationAdapter protocol."""
+        if not self._automation_adapter.is_available():
+            repo.mark_needs_setup(
+                action.id,
+                missing_capabilities=["automation.create"],
+                result={"message": "automation.create capability not available"},
+            )
+            return OpportunityActionExecutionResult(
+                success=False,
+                status="needs_setup",
+                message="当前缺少 automation.create，暂时不能直接创建自动化。",
+                action_id=action.id,
+                opportunity_id=action.opportunity_id,
+                missing_capabilities=("automation.create",),
+                result={"message": "automation.create capability not available"},
+            )
+
         try:
             adapter_result = self._automation_adapter.create_recurring(
                 title=action.arguments.get("title", action.title),
@@ -292,9 +386,7 @@ class OpportunityActionExecutor:
             )
 
             if adapter_result.get("success"):
-                # Mark completed
                 repo.mark_completed(action.id, result=adapter_result)
-
                 return OpportunityActionExecutionResult(
                     success=True,
                     status="completed",
@@ -304,7 +396,6 @@ class OpportunityActionExecutor:
                     result=adapter_result,
                 )
             else:
-                # Adapter failed
                 repo.mark_failed(
                     action.id,
                     error={
@@ -313,7 +404,6 @@ class OpportunityActionExecutor:
                         "message": adapter_result.get("error", "Unknown error"),
                     },
                 )
-
                 return OpportunityActionExecutionResult(
                     success=False,
                     status="failed",
@@ -326,29 +416,18 @@ class OpportunityActionExecutor:
                         "message": adapter_result.get("error", "Unknown error"),
                     },
                 )
-
         except Exception as e:
-            # Exception during execution
             repo.mark_failed(
                 action.id,
-                error={
-                    "code": "adapter_exception",
-                    "adapter": "automation",
-                    "message": str(e),
-                },
+                error={"code": "adapter_exception", "adapter": "automation", "message": str(e)},
             )
-
             return OpportunityActionExecutionResult(
                 success=False,
                 status="failed",
                 message=f"执行失败: {str(e)}",
                 action_id=action.id,
                 opportunity_id=action.opportunity_id,
-                error={
-                    "code": "adapter_exception",
-                    "adapter": "automation",
-                    "message": str(e),
-                },
+                error={"code": "adapter_exception", "adapter": "automation", "message": str(e)},
             )
 
     def _execute_external_tool(

@@ -218,6 +218,122 @@ class TestOpportunityActionExecutor:
         assert result.status == "blocked"
         assert "confirmed" in result.error.get("message", "").lower()
 
+    def test_execute_automation_create_with_registry_completed(
+        self, repo, owner_user_id, sample_opportunity
+    ):
+        """automation_create via registry adapter should complete."""
+        from plugins.memory.personal_assistant.opportunity_action_executor import OpportunityActionExecutor
+        from plugins.memory.personal_assistant.opportunity_action_adapters import (
+            HermesAutomationAdapter,
+            OpportunityActionAdapterRegistry,
+        )
+        from plugins.memory.personal_assistant.opportunity_actions import OpportunityActionCandidate
+
+        candidate = OpportunityActionCandidate(
+            action_key="1:registry_ok:sha1:test",
+            opportunity_id=sample_opportunity["id"],
+            owner_user_id=owner_user_id,
+            action_type="create_automation",
+            title="测试提醒",
+            description="测试",
+            confirmation_prompt="确认？",
+            risk_level="medium",
+            action_level=2,
+            execution_mode="automation_create",
+            required_capabilities=("automation.create",),
+            available_capabilities=("automation.create",),
+            missing_capabilities=(),
+            arguments={
+                "title": "测试提醒",
+                "prompt": "测试提醒内容",
+                "schedule_hint": {"frequency": "daily", "time": "09:00"},
+            },
+        )
+        action = repo.upsert_candidate(candidate)
+        repo.mark_confirmed(action.id)
+        action = repo.get(action.id)
+
+        # Build registry with a fake cron service
+        class FakeCronForExecutor:
+            def __init__(self):
+                self.jobs = []
+            def create_job(self, prompt, schedule, name=None, deliver=None, origin=None, **kw):
+                job = {"id": "executor-test-job", "name": name or prompt}
+                self.jobs.append(job)
+                return job
+            def list_jobs(self):
+                return self.jobs
+
+        registry = OpportunityActionAdapterRegistry()
+        registry.register(HermesAutomationAdapter(cron_service=FakeCronForExecutor()))
+        executor = OpportunityActionExecutor(adapter_registry=registry)
+        result = executor.execute(action, repo)
+
+        assert result.success is True
+        assert result.status == "completed"
+        assert "cron_job_id" in result.result
+
+    def test_execute_automation_create_with_registry_needs_setup(
+        self, repo, owner_user_id, sample_opportunity
+    ):
+        """automation_create via registry with unavailable adapter -> needs_setup."""
+        from plugins.memory.personal_assistant.opportunity_action_executor import OpportunityActionExecutor
+        from plugins.memory.personal_assistant.opportunity_action_adapters import (
+            OpportunityActionAdapterRegistry,
+        )
+        from plugins.memory.personal_assistant.capabilities import ToolCapability
+        from plugins.memory.personal_assistant.opportunity_actions import OpportunityActionCandidate
+        from plugins.memory.personal_assistant.opportunity_action_adapters import AdapterExecutionResult
+
+        class UnavailableRegistryAdapter:
+            capability_name = "automation.create"
+            provider_name = "test"
+
+            @property
+            def capability(self): return "automation.create"
+
+            @property
+            def provider(self): return "test"
+
+            def is_available(self): return False
+
+            def describe_capability(self):
+                return ToolCapability(name="automation.create", available=False)
+
+            def execute(self, action):
+                return AdapterExecutionResult(
+                    success=False, status="needs_setup", message="Not available",
+                    missing_capabilities=("automation.create",),
+                )
+
+        candidate = OpportunityActionCandidate(
+            action_key="1:registry_nosetup:sha1:test",
+            opportunity_id=sample_opportunity["id"],
+            owner_user_id=owner_user_id,
+            action_type="create_automation",
+            title="测试",
+            description="测试",
+            confirmation_prompt="确认？",
+            risk_level="medium",
+            action_level=2,
+            execution_mode="automation_create",
+            required_capabilities=("automation.create",),
+            available_capabilities=(),
+            missing_capabilities=("automation.create",),
+        )
+        action = repo.upsert_candidate(candidate)
+        repo.mark_confirmed(action.id)
+        action = repo.get(action.id)
+
+        registry = OpportunityActionAdapterRegistry()
+        registry.register(UnavailableRegistryAdapter())
+        executor = OpportunityActionExecutor(adapter_registry=registry)
+        result = executor.execute(action, repo)
+
+        assert result.success is False
+        assert result.status == "needs_setup"
+        assert "automation.create" in result.missing_capabilities
+
     def test_execute_revalidates_capabilities(self, repo, owner_user_id, sample_opportunity):
         """Executor should revalidate capabilities per spec section 16.1."""
         from plugins.memory.personal_assistant.opportunity_action_executor import (

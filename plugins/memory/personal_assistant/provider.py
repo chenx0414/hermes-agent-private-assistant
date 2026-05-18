@@ -238,12 +238,17 @@ class PersonalAssistantProvider(MemoryProvider):
     def _init_opportunity_action_system(self) -> None:
         """Initialize opportunity action system.
 
-        Per spec section 6.1: initializes action repository, planner, and executor.
-        Failure should not block provider initialization.
+        Per spec section 6.1: initializes action repository, planner,
+        adapter registry, and executor. Failure should not block
+        provider initialization.
         """
         try:
             from .opportunity_action_repository import OpportunityActionRepository
             from .opportunity_action_planner import OpportunityActionPlanner
+            from .opportunity_action_adapters import (
+                HermesAutomationAdapter,
+                OpportunityActionAdapterRegistry,
+            )
             from .opportunity_action_executor import OpportunityActionExecutor
 
             # Ensure action schema exists
@@ -255,8 +260,27 @@ class PersonalAssistantProvider(MemoryProvider):
             # Initialize planner
             self._action_planner = OpportunityActionPlanner()
 
-            # Initialize executor with noop adapter (MVP default)
-            self._action_executor = OpportunityActionExecutor()
+            # Build adapter registry (spec section 7.3)
+            adapter_registry = OpportunityActionAdapterRegistry()
+
+            # Register HermesAutomationAdapter when cron is available
+            hermes_adapter = HermesAutomationAdapter()
+            if hermes_adapter.is_available():
+                adapter_registry.register(hermes_adapter)
+                logger.info("HermesAutomationAdapter registered (cron available)")
+            else:
+                logger.info("HermesAutomationAdapter not registered (cron not available)")
+
+            # Register adapter capabilities into capability registry (spec section 7.5)
+            if self._capability_registry is not None:
+                self._capability_registry.register_adapter_capabilities(
+                    adapter_registry._adapters.values()
+                )
+
+            # Initialize executor with adapter registry
+            self._action_executor = OpportunityActionExecutor(
+                adapter_registry=adapter_registry,
+            )
 
             logger.info("Opportunity action system initialized")
         except Exception as e:

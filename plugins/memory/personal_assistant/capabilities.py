@@ -5,10 +5,13 @@ Per spec section 9.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
 from .opportunity_models import OpportunityContext
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -207,6 +210,25 @@ class CapabilityRegistry:
         except Exception:
             # Per spec: capability detection must be lightweight
             pass
+
+    def register_adapter_capabilities(
+        self,
+        adapters: Iterable[Any],
+    ) -> None:
+        """Register capabilities from opportunity action adapters.
+
+        Per spec section 7.5: each adapter's describe_capability() result
+        is registered into the capability registry.
+
+        Args:
+            adapters: Iterable of OpportunityActionAdapter instances.
+        """
+        for adapter in adapters:
+            try:
+                cap = adapter.describe_capability()
+                self.register(cap)
+            except Exception:
+                logger.warning(f"Failed to register capability from {adapter}")
 
     def get_all_available(self) -> tuple[str, ...]:
         """Get all available capability names."""

@@ -516,7 +516,7 @@ def _handle_persona(provider, args) -> None:
         result = provider.handle_tool_call("memory", {
             "action": "persona_set",
             "persona_key": persona_key,
-            "scope": scope,
+            "persona_scope": scope,
             "session_id": session_id or "",
         })
     elif persona_cmd == "style":

@@ -209,14 +209,114 @@ class OpportunityFormatter:
     Per spec section 6: OpportunityFormatter
     """
 
+    # Persona-aware wording overrides per spec section 12
+    _PERSONA_WORDING: dict[str, dict[str, dict[str, tuple[str, str]]]] = {
+        "ai_companion": {
+            "forgotten_intent": {
+                "zh": ("你之前想做的事", "我记得你之前提到过想做这件事，现在还有兴趣吗？"),
+                "en": ("Something you wanted to do", "You mentioned this before — still interested?"),
+            },
+            "progress_check": {
+                "zh": ("关心你的进展", "你之前提过，想了解一下进展怎么样了"),
+                "en": ("How's it going?", "You mentioned this earlier — how is it going?"),
+            },
+            "habit_automation": {
+                "zh": ("让生活更轻松", "这个习惯可以帮你减少疲劳，要不要试试？"),
+                "en": ("Make life easier", "This habit could help reduce stress. Want to try?"),
+            },
+            "capability_gap": {
+                "zh": ("你感兴趣的事", "我注意到你提到过想学这个，要一起看看吗？"),
+                ("en"): ("Something you are into", "I noticed you wanted to learn this — shall we explore?"),
+            },
+            "emotional_followup": {
+                "zh": ("想关心你一下", "你之前提到一些情绪上的事，我在这里陪着你"),
+                ("en"): ("Just checking in", "You shared some feelings earlier — I am here for you"),
+            },
+        },
+        "life_manager": {
+            "forgotten_intent": {
+                "zh": ("待办提醒", "你之前设定了这个目标，需要帮你安排时间吗？"),
+                "en": ("Task reminder", "You set this goal earlier — need help scheduling it?"),
+            },
+            "progress_check": {
+                "zh": ("进度检查", "这个任务已经有一段时间没有推进了"),
+                "en": ("Progress check", "This task has not moved forward in a while"),
+            },
+            "habit_automation": {
+                "zh": ("习惯优化建议", "检测到重复行为，可以自动化的日常任务"),
+                "en": ("Habit optimization", "Detected recurring task — could be automated"),
+            },
+            "capability_gap": {
+                "zh": ("能力提升计划", "可以安排在日程中，花点时间学习新技能"),
+                ("en"): ("Skill plan", "Could schedule time to learn this new skill"),
+            },
+            "emotional_followup": {
+                "zh": ("情绪状态记录", "你的情绪状态变化值得留意，建议保持规律作息"),
+                ("en"): ("Mood check", "Your mood trends are worth noting — consider a consistent routine"),
+            },
+        },
+        "intern": {
+            "forgotten_intent": {
+                "zh": ("未完成任务", "之前发起过但还没有完成的任务项"),
+                ("en"): ("Unfinished task", "Task was initiated but not completed"),
+            },
+            "progress_check": {
+                "zh": ("任务跟进", "这个任务长期无更新，建议检查状态"),
+                ("en"): ("Task follow-up", "No updates for a while — suggest checking status"),
+            },
+            "habit_automation": {
+                "zh": ("操作模式检测", "检测到重复手工操作，可以进行自动化"),
+                ("en"): ("Pattern detected", "Repetitive manual operation detected — could be automated"),
+            },
+            "capability_gap": {
+                "zh": ("技术能力缺口", "当前工作流缺少这项能力，需要补充"),
+                ("en"): ("Capability gap", "Current workflow lacks this capability — needs addressing"),
+            },
+            "emotional_followup": {
+                "zh": ("工作状态相关", "注意工作压力对效率的影响"),
+                ("en"): ("Work status", "Work stress may be affecting productivity"),
+            },
+        },
+    }
+
+    def _apply_persona_wording(
+        self,
+        data: dict,
+        persona_key: str | None,
+        opportunity_type: str,
+        locale: str,
+    ) -> dict:
+        """Override opportunity wording based on persona.
+
+        Returns the data dict with potentially modified title/suggestion.
+        """
+        if persona_key is None:
+            return data
+        persona_wording = self._PERSONA_WORDING.get(persona_key)
+        if persona_wording is None:
+            return data
+        type_wording = persona_wording.get(opportunity_type)
+        if type_wording is None:
+            return data
+        pair = type_wording.get(locale, type_wording.get("en"))
+        if pair is None:
+            return data
+        # Copy so the original is not mutated
+        result = dict(data)
+        result["title"] = pair[0]
+        result["suggestion"] = pair[1]
+        return result
+
     def format_suggestion(
         self,
         opportunity: Opportunity | dict,
         locale: str = "zh",
+        persona_key: str | None = None,
     ) -> dict:
         """Format a single opportunity for tool response.
 
-        Per spec section 13.3.
+        Per spec section 13.3. When persona_key is provided, wording
+        is adjusted per persona style (spec section 12).
         """
         # Handle both dataclass and dict
         if hasattr(opportunity, "__dict__"):
@@ -267,6 +367,11 @@ class OpportunityFormatter:
                 if text:
                     data["evidence_snippet"] = text
 
+        # Persona-aware wording override (spec section 12)
+        if persona_key is not None:
+            opp_type = data.get("type", "")
+            data = self._apply_persona_wording(data, persona_key, opp_type, locale)
+
         return data
 
     def format_suggestion_list(
@@ -296,12 +401,13 @@ class OpportunityFormatter:
         self,
         opportunity: Opportunity | dict,
         locale: str = "zh",
+        persona_key: str | None = None,
     ) -> dict:
         """Format for prefetch injection.
 
         Per spec section 15.2.
         """
-        formatted = self.format_suggestion(opportunity, locale)
+        formatted = self.format_suggestion(opportunity, locale, persona_key=persona_key)
 
         # Make it concise for injection
         return {
@@ -315,6 +421,7 @@ class OpportunityFormatter:
         self,
         opportunities: list[Opportunity | dict],
         locale: str = "zh",
+        persona_key: str | None = None,
     ) -> str:
         """Format opportunities as text for injection into memory context.
 
@@ -325,7 +432,7 @@ class OpportunityFormatter:
 
         lines = ["\n\nPossible suggestions:"]
         for opp in opportunities[:1]:  # Max 1 per spec section 15.2
-            formatted = self.format_contextual_suggestion(opp, locale)
+            formatted = self.format_contextual_suggestion(opp, locale, persona_key=persona_key)
             lines.append(f"- {formatted['title']}")
             lines.append(f"  {formatted['suggestion']}")
 
@@ -435,10 +542,11 @@ class OpportunityEngine:
             opportunity_type=opportunity_type,
         )
 
-        # Apply persona type boost before filtering (spec section 12)
+        # Extract persona_key from weights for persona-aware wording (spec section 12)
+        persona_key: str | None = None
         if persona_weights is not None:
+            persona_key = persona_weights.get("persona_key")
             active = self._apply_persona_scores(active, persona_weights)
-            # Re-sort by boosted score so persona-aligned types float up
             active.sort(key=lambda o: o.score, reverse=True)
 
         # Filter by threshold and risk
@@ -462,7 +570,7 @@ class OpportunityEngine:
             if not self.policy.pass_threshold(opp, trigger):
                 continue
 
-            filtered.append(self.formatter.format_suggestion(opp))
+            filtered.append(self.formatter.format_suggestion(opp, persona_key=persona_key))
             shown_types.add(opp.opportunity_type)
 
             if len(filtered) >= limit:
@@ -533,8 +641,10 @@ class OpportunityEngine:
             now=now,
         )
 
-        # Apply persona type boost before filtering (spec section 12)
+        # Extract persona_key for persona-aware wording (spec section 12)
+        persona_key: str | None = None
         if persona_weights is not None:
+            persona_key = persona_weights.get("persona_key")
             active = self._apply_persona_scores(active, persona_weights)
             active.sort(key=lambda o: o.score, reverse=True)
 
@@ -552,7 +662,9 @@ class OpportunityEngine:
             if not self._is_opportunity_relevant_to_query(opp, query):
                 continue
 
-            return self.formatter.format_contextual_suggestion(opp)
+            return self.formatter.format_contextual_suggestion(
+                opp, persona_key=persona_key,
+            )
 
         return None
 

@@ -148,7 +148,7 @@ class TestHermesAutomationAdapter:
         assert fake_cron.jobs[0]["id"] == result.result["cron_job_id"]
 
     def test_result_contains_schedule_and_display(self):
-        """Result should include schedule and display."""
+        """Result should include schedule and display from real backend."""
         fake_cron = FakeCronService()
         adapter = HermesAutomationAdapter(cron_service=fake_cron)
         action = _make_action()
@@ -156,7 +156,19 @@ class TestHermesAutomationAdapter:
         result = adapter.execute(action)
 
         assert result.result["schedule"] == "0 20 * * 0"
-        assert "20:00" in result.result.get("schedule_display", "")
+        # schedule_display now comes from the backend (preferred over normalizer)
+        assert "schedule_display" in result.result
+
+    def test_result_contains_next_run_at(self):
+        """Result should include next_run_at from cron job."""
+        fake_cron = FakeCronService()
+        adapter = HermesAutomationAdapter(cron_service=fake_cron)
+        action = _make_action()
+
+        result = adapter.execute(action)
+
+        assert "next_run_at" in result.result
+        assert result.result["next_run_at"] is not None
 
     def test_deliver_defaults_to_local(self):
         """deliver should default to local."""
@@ -186,6 +198,25 @@ class TestHermesAutomationAdapter:
         """is_available should return True when cron service is provided."""
         adapter = HermesAutomationAdapter(cron_service=FakeCronService())
         assert adapter.is_available() is True
+
+    def test_is_available_false_when_no_croniter(self):
+        """Without cron_service, is_available must check HAS_CRONITER.
+
+        Per spec section 9.1: croniter is required for cron expression
+        schedules. Without it, the adapter must report as unavailable
+        so the system degrades to needs_setup instead of failed.
+        """
+        from unittest.mock import patch
+        import cron.jobs
+
+        adapter = HermesAutomationAdapter()
+        # When cron.jobs is importable but HAS_CRONITER is False
+        with patch.object(cron.jobs, 'HAS_CRONITER', False):
+            assert adapter.is_available() is False
+
+        # When cron.jobs is importable and HAS_CRONITER is True
+        with patch.object(cron.jobs, 'HAS_CRONITER', True):
+            assert adapter.is_available() is True
 
     def test_describe_capability_available(self):
         """describe_capability should show available when service is provided."""

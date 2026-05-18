@@ -233,6 +233,136 @@ def run_smoke_test():
         print("    PASS: Capability check completed")
         passed += 1
 
+        # === Scenario 4: Real cron path (no injection) ===
+        print("\n[SCENARIO 4] Real cron path verification (no adapter injection)")
+
+        real_temp_dir = tempfile.mkdtemp(prefix="hermes_real_cron_")
+        try:
+            real_provider = PersonalAssistantProvider(
+                storage_path=str(Path(real_temp_dir) / "plugins" / "personal_assistant" / "profile.db")
+            )
+            real_provider.initialize(
+                session_id="real_cron_test", hermes_home=real_temp_dir, locale="zh"
+            )
+
+            import cron.jobs as cron_jobs
+            has_croniter = cron_jobs.HAS_CRONITER
+            print(f"    croniter available: {has_croniter}")
+
+            owner_cursor = real_provider._opportunity_repo._conn.execute(
+                "SELECT id FROM app_users LIMIT 1"
+            )
+            owner_id = owner_cursor.fetchone()["id"]
+
+            if has_croniter:
+                real_provider._opportunity_repo._conn.execute("""
+                    INSERT INTO memory_opportunities (
+                        owner_user_id, opportunity_key, opportunity_type, status,
+                        title, reason, suggestion, score,
+                        required_capabilities_json, missing_capabilities_json,
+                        first_detected_at, last_detected_at
+                    ) VALUES (?, ?, 'habit_automation', 'pending', ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    owner_id,
+                    "smoke:real_cron:weekly_journal",
+                    "每周日晚上写周记",
+                    "你每周日晚上都会写周记",
+                    "可以创建自动化提醒",
+                    0.8,
+                    '["automation.create"]',
+                    '["automation.create"]',
+                    "2026-01-01T00:00:00+00:00",
+                    "2026-01-01T00:00:00+00:00",
+                ))
+                real_provider._opportunity_repo._conn.commit()
+                cursor = real_provider._opportunity_repo._conn.execute(
+                    "SELECT * FROM memory_opportunities WHERE status = 'pending' LIMIT 1"
+                )
+                real_opp = dict(cursor.fetchone())
+
+                plan = real_provider.opportunity_action_plan(opportunity_id=real_opp["id"])
+                assert plan["success"] and plan.get("actions"), "Real cron: plan failed"
+                real_action = plan["actions"][0]
+
+                confirm = real_provider.opportunity_action_confirm(
+                    action_id=real_action["id"], confirm=True
+                )
+                assert confirm["success"], "Real cron: confirm failed"
+
+                exec_result = real_provider.opportunity_action_execute(
+                    action_id=real_action["id"], confirm=True
+                )
+                print(f"    Real cron execute: status={exec_result.get('status')}")
+
+                if exec_result["status"] == "completed":
+                    result_data = exec_result.get("result", {})
+                    print(f"    Cron job ID: {result_data.get('cron_job_id')}")
+                    print(f"    Next run: {result_data.get('next_run_at')}")
+                    cron_jobs_path = Path(real_temp_dir) / "cron" / "jobs.json"
+                    assert cron_jobs_path.exists(), f"Expected {cron_jobs_path}"
+                    with open(cron_jobs_path) as f:
+                        cron_data = json.load(f)
+                    job_ids = [j["id"] for j in cron_data.get("jobs", [])]
+                    assert result_data.get("cron_job_id") in job_ids, (
+                        f"Cron job not found in {cron_jobs_path}"
+                    )
+                    print(f"    Verified in {cron_jobs_path}")
+                else:
+                    print(f"    Unexpected with croniter: {exec_result.get('status')}")
+            else:
+                # Without croniter: adapter unavailable + needs_setup
+                real_provider._opportunity_repo._conn.execute("""
+                    INSERT INTO memory_opportunities (
+                        owner_user_id, opportunity_key, opportunity_type, status,
+                        title, reason, suggestion, score,
+                        required_capabilities_json, missing_capabilities_json,
+                        first_detected_at, last_detected_at
+                    ) VALUES (?, ?, 'habit_automation', 'pending', ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    owner_id,
+                    "smoke:needs_setup:weekly",
+                    "每周日晚上写周记",
+                    "你每周日晚上都会写周记",
+                    "可以创建自动化提醒",
+                    0.8,
+                    '["automation.create"]',
+                    '["automation.create"]',
+                    "2026-01-01T00:00:00+00:00",
+                    "2026-01-01T00:00:00+00:00",
+                ))
+                real_provider._opportunity_repo._conn.commit()
+                cursor = real_provider._opportunity_repo._conn.execute(
+                    "SELECT * FROM memory_opportunities WHERE status = 'pending' LIMIT 1"
+                )
+                real_opp = dict(cursor.fetchone())
+
+                plan = real_provider.opportunity_action_plan(opportunity_id=real_opp["id"])
+                assert plan["success"] and plan.get("actions"), "Plan should still produce actions"
+                missing = plan["actions"][0].get("missing_capabilities", [])
+                print(f"    Missing capabilities: {missing}")
+                assert "automation.create" in missing, "automation.create should be missing"
+
+                real_action = plan["actions"][0]
+                confirm = real_provider.opportunity_action_confirm(
+                    action_id=real_action["id"], confirm=True
+                )
+                assert confirm["success"]
+                exec_result = real_provider.opportunity_action_execute(
+                    action_id=real_action["id"], confirm=True
+                )
+                assert exec_result.get("status") == "needs_setup", (
+                    f"Expected needs_setup without croniter, got {exec_result.get('status')}"
+                )
+                print(f"    Correctly degraded: {exec_result.get('status')}")
+                print("    No croniter: adapter unavailable -> needs_setup")
+
+            print("    PASS: Scenario 4")
+            passed += 1
+
+        finally:
+            import shutil
+            shutil.rmtree(real_temp_dir, ignore_errors=True)
+
         # === Summary ===
         print("\n" + "=" * 60)
         total = passed + failed

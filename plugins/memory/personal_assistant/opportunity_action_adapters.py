@@ -240,8 +240,9 @@ class HermesAutomationAdapter:
                     "capability": self._capability_name,
                     "cron_job_id": existing_job["id"],
                     "already_exists": True,
-                    "schedule": schedule,
-                    "schedule_display": schedule_display,
+                    "schedule": existing_job.get("schedule_display", schedule),
+                    "schedule_display": existing_job.get("schedule_display", schedule_display),
+                    "next_run_at": existing_job.get("next_run_at"),
                 },
             )
 
@@ -273,8 +274,9 @@ class HermesAutomationAdapter:
             "cron_job_id": job["id"],
             "name": title,
             "schedule": schedule,
-            "schedule_display": schedule_display,
+            "schedule_display": job.get("schedule_display", schedule_display),
             "prompt": prompt,
+            "next_run_at": job.get("next_run_at"),
             "origin": {
                 "source": "personal_assistant",
                 "opportunity_id": action.opportunity_id,
@@ -335,11 +337,20 @@ class HermesAutomationAdapter:
         return self._real_list_jobs()
 
     def _can_import_cron(self) -> bool:
-        """Check if cron.jobs module can be imported."""
+        """Check if cron.jobs module can be imported and used.
+
+        Per spec section 9.1: requires croniter for cron expression support.
+        Without croniter, create_job with cron expressions raises ValueError.
+        """
         try:
             from cron import jobs as cron_jobs
             cron_jobs.create_job
             cron_jobs.parse_schedule
+            # Without croniter, cron expression schedules will fail.
+            # The adapter creates cron expressions via ScheduleNormalizer,
+            # so we require croniter for availability.
+            if not cron_jobs.HAS_CRONITER:
+                return False
             return True
         except ImportError:
             return False

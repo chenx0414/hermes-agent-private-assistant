@@ -287,6 +287,18 @@ class TestOpportunityActionToolIntegration:
         )
         sibling_id = sibling_cursor.fetchone()["id"]
 
+        # Create a third sibling with 'shown' status (already shown to user)
+        provider._opportunity_repo._conn.execute(
+            """INSERT INTO memory_opportunities (
+                owner_user_id, opportunity_key, opportunity_type, status,
+                title, reason, suggestion, suggested_action, score,
+                first_detected_at, last_detected_at, last_shown_at
+            ) VALUES (?, ?, 'habit_automation', 'shown', ?, ?, ?, 'create_automation', ?, ?, ?, ?)""",
+            (owner_user_id, f"shown_sibling:{opp_id}", "已展示的提醒", "已展示", "建议", 0.6,
+             "2024-01-03T00:00:00+00:00", "2024-01-03T00:00:00+00:00", "2024-01-03T00:00:00+00:00")
+        )
+        provider._opportunity_repo._conn.commit()
+
         candidate = OpportunityActionCandidate(
             action_key=f"{opp_id}:create_automation:sha1:integ",
             opportunity_id=opp_id,
@@ -326,7 +338,19 @@ class TestOpportunityActionToolIntegration:
             f"Expected sibling status 'accepted' after suppression, got '{sibling_opp.status}'"
         )
 
-        # Neither should appear in active list
+        # Shown sibling of same type should also be suppressed
+        shown_cursor = provider._opportunity_repo._conn.execute(
+            "SELECT id FROM memory_opportunities WHERE opportunity_key = ?",
+            (f"shown_sibling:{opp_id}",)
+        )
+        shown_sibling_id = shown_cursor.fetchone()["id"]
+        shown_sibling = provider._opportunity_repo.get(shown_sibling_id)
+        assert shown_sibling is not None
+        assert shown_sibling.status == "accepted", (
+            f"Expected shown sibling status 'accepted' after suppression, got '{shown_sibling.status}'"
+        )
+
+        # None should appear in active list
         list_raw = provider.handle_tool_call("memory", {
             "action": "opportunity_list",
             "limit": 10,
@@ -339,6 +363,9 @@ class TestOpportunityActionToolIntegration:
         )
         assert sibling_id not in active_ids, (
             f"Suppressed sibling #{sibling_id} should not appear in active list"
+        )
+        assert shown_sibling_id not in active_ids, (
+            f"Suppressed shown sibling #{shown_sibling_id} should not appear in active list"
         )
 
     def test_opportunity_action_cancel(self, provider, create_opportunity):

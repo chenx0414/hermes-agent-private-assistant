@@ -322,7 +322,7 @@ class OpportunityRepository:
             return 0
 
         now_iso = datetime.now(timezone.utc).isoformat()
-        self._conn.execute(
+        cursor = self._conn.execute(
             """
             UPDATE memory_opportunities SET
                 status = 'accepted',
@@ -330,13 +330,13 @@ class OpportunityRepository:
                 updated_at = ?
             WHERE owner_user_id = ?
               AND id != ?
-              AND status = 'pending'
+              AND status IN ('pending', 'shown', 'snoozed')
               AND opportunity_type = ?
             """,
             (now_iso, row["owner_user_id"], opportunity_id, row["opportunity_type"])
         )
         self._conn.commit()
-        return self._conn.total_changes
+        return cursor.rowcount
 
     def expire_due(self, owner_user_id: int, *, now: datetime) -> int:
         """Expire opportunities past their expires_at.

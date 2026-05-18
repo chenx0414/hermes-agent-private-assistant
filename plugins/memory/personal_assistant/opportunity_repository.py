@@ -167,7 +167,7 @@ class OpportunityRepository:
         query = """
             SELECT * FROM memory_opportunities
             WHERE owner_user_id = ?
-            AND status NOT IN ('dismissed', 'completed', 'expired', 'invalidated')
+            AND status NOT IN ('dismissed', 'completed', 'expired', 'invalidated', 'accepted')
         """
         params: list[Any] = [owner_user_id]
 

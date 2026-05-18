@@ -109,29 +109,50 @@ def run_smoke_test():
             print("    FAIL: No opportunities created after scan")
             failed += 1
 
-        # === Scenario 2: habit_automation -> create_automation -> needs_setup ===
-        print("\n[SCENARIO 2] create_automation with Noop adapter -> needs_setup")
-        opps = _get_opportunities_direct(provider)
-        habit_opp = None
-        for o in opps:
-            if o.get("opportunity_type") == "habit_automation":
-                habit_opp = o
-                break
+        def _get_owner_id():
+            """Get the default owner user ID."""
+            cursor = provider._opportunity_repo._conn.execute(
+                "SELECT id FROM app_users LIMIT 1"
+            )
+            return cursor.fetchone()["id"]
 
-        # Create a habit_automation opp directly if none found
-        if not habit_opp:
-            mem_zh = "我每天早上都会跑步"
-            mem_en = "I go running every morning"
-            result = provider.handle_tool_call("memory", {
-                "action": "add", "content_zh": mem_zh,
-                "content_en": mem_en, "category": "habit",
-            })
-            provider.handle_tool_call("memory", {"action": "opportunity_scan"})
+        _fresh_counter = [0]
+
+        def _fresh_opportunity(opp_type):
+            """Expire old opps and create a fresh opportunity of the given type."""
+            provider._opportunity_repo._conn.execute(
+                "UPDATE memory_opportunities SET status = 'expired' WHERE status IN ('pending', 'accepted')"
+            )
+            provider._opportunity_repo._conn.commit()
+            owner_id = _get_owner_id()
+            _fresh_counter[0] += 1
+            unique_id = f"smoke:{_fresh_counter[0]}"
+            provider._opportunity_repo._conn.execute("""
+                INSERT INTO memory_opportunities (
+                    owner_user_id, opportunity_key, opportunity_type, status,
+                    title, reason, suggestion, score,
+                    first_detected_at, last_detected_at
+                ) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)
+            """, (
+                owner_id,
+                f"smoke:{opp_type}:{unique_id}",
+                opp_type,
+                f"Test {opp_type} opportunity",
+                f"This is a test {opp_type} reason",
+                f"Suggested action for {opp_type}",
+                0.8,
+                "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00",
+            ))
+            provider._opportunity_repo._conn.commit()
             opps = _get_opportunities_direct(provider)
             for o in opps:
-                if o.get("opportunity_type") == "habit_automation":
-                    habit_opp = o
-                    break
+                if o.get("opportunity_type") == opp_type:
+                    return o
+            return None
+
+        # === Scenario 2: habit_automation -> create_automation -> needs_setup ===
+        print("\n[SCENARIO 2] create_automation with Noop adapter -> needs_setup")
+        habit_opp = _fresh_opportunity("habit_automation")
 
         if habit_opp:
             print(f"    Opp #{habit_opp['id']}: {habit_opp.get('opportunity_type')} - {habit_opp.get('title')}")
@@ -182,27 +203,7 @@ def run_smoke_test():
             automation_adapter=FakeAutomationAdapter()
         )
 
-        opps = _get_opportunities_direct(provider)
-        habit_opp = None
-        for o in opps:
-            if o.get("opportunity_type") == "habit_automation":
-                habit_opp = o
-                break
-
-        # Create another habit memory if needed
-        if not habit_opp:
-            mem_zh = "我每天晚上都会读书半小时"
-            mem_en = "I read for half an hour every evening"
-            result = provider.handle_tool_call("memory", {
-                "action": "add", "content_zh": mem_zh,
-                "content_en": mem_en, "category": "habit",
-            })
-            provider.handle_tool_call("memory", {"action": "opportunity_scan"})
-            opps = _get_opportunities_direct(provider)
-            for o in opps:
-                if o.get("opportunity_type") == "habit_automation":
-                    habit_opp = o
-                    break
+        habit_opp = _fresh_opportunity("habit_automation")
 
         if habit_opp:
             plan_result = provider.opportunity_action_plan(opportunity_id=habit_opp["id"])
@@ -236,26 +237,7 @@ def run_smoke_test():
 
         # === Scenario 4: local_plan execution ===
         print("\n[SCENARIO 4] local_plan execution -> completed")
-        opps = _get_opportunities_direct(provider)
-        plan_opp = None
-        for o in opps:
-            if o.get("opportunity_type") in ("forgotten_intent", "progress_check"):
-                plan_opp = o
-                break
-
-        if not plan_opp:
-            mem_zh = "我计划学习Python数据分析，已经买了课程"
-            mem_en = "Planning to learn Python data analysis, already bought courses"
-            result = provider.handle_tool_call("memory", {
-                "action": "add", "content_zh": mem_zh,
-                "content_en": mem_en, "category": "goal",
-            })
-            provider.handle_tool_call("memory", {"action": "opportunity_scan"})
-            opps = _get_opportunities_direct(provider)
-            for o in opps:
-                if o.get("opportunity_type") in ("forgotten_intent", "progress_check"):
-                    plan_opp = o
-                    break
+        plan_opp = _fresh_opportunity("forgotten_intent")
 
         if plan_opp:
             print(f"    Opp #{plan_opp['id']}: {plan_opp.get('opportunity_type')} - {plan_opp.get('title')}")

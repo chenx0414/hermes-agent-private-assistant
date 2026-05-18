@@ -301,6 +301,19 @@ class TestOpportunityActionToolIntegration:
             f"Expected opportunity status 'accepted' after needs_setup, got '{updated_opp.status}'"
         )
 
+        # Accepted opportunity should not appear in active list
+        import json
+        list_raw = provider.handle_tool_call("memory", {
+            "action": "opportunity_list",
+            "limit": 10,
+        })
+        list_data = json.loads(list_raw)
+        assert list_data["success"]
+        active_ids = [o["id"] for o in list_data.get("opportunities", [])]
+        assert opp_id not in active_ids, (
+            f"Accepted opportunity #{opp_id} should not appear in active list, got ids {active_ids}"
+        )
+
     def test_opportunity_action_cancel(self, provider, create_opportunity):
         """opportunity_action_cancel should cancel an action."""
         from plugins.memory.personal_assistant.opportunity_actions import OpportunityActionCandidate

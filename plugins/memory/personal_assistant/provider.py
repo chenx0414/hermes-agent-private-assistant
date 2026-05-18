@@ -3314,10 +3314,11 @@ class PersonalAssistantProvider(MemoryProvider):
                 },
             }
 
-        # Plan actions
+        # Plan actions with current capability snapshot
+        capabilities = self._capability_registry.get_snapshot() if self._capability_registry else None
         candidates = self._action_planner.plan(
             opp,
-            capabilities=None,  # MVP: no capability snapshot
+            capabilities=capabilities,
             locale="zh",
         )
 
@@ -3403,13 +3404,18 @@ class PersonalAssistantProvider(MemoryProvider):
             return {"success": False, "error": {"code": "opportunity_action_not_found"}}
 
         if not confirm:
-            # Cancel the action
-            result = self._action_repo.cancel(action_id)
-            if isinstance(result, dict) and not result.get("success", True):
-                return result
+            # Not confirmed yet — return the confirmation prompt without side effects
             return {
-                "success": True,
-                "action": {"id": action_id, "status": "cancelled"},
+                "success": False,
+                "status": action.status,
+                "message": "Please confirm before proceeding",
+                "confirmation_prompt": action.confirmation_prompt,
+                "action": {
+                    "id": action.id,
+                    "status": action.status,
+                    "title": action.title,
+                    "confirmation_prompt": action.confirmation_prompt,
+                },
             }
 
         # Confirm the action
@@ -3472,6 +3478,10 @@ class PersonalAssistantProvider(MemoryProvider):
 
         # Execute
         result = self._action_executor.execute(action, self._action_repo)
+
+        # Per spec section 10.2: update opportunity status to match action status
+        if result.success and result.status == "completed":
+            self._opportunity_repo.complete(result.opportunity_id)
 
         # Build response
         response = {

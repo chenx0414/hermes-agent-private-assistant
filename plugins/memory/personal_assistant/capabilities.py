@@ -35,6 +35,16 @@ class CapabilitySnapshot:
             return False
         return cap.available
 
+    def get_available(self) -> tuple[str, ...]:
+        """Return all currently available capability names.
+
+        Per spec section 12.3: used by planner to compute missing capabilities.
+        """
+        return tuple(
+            name for name, cap in self.capabilities.items()
+            if cap.available
+        )
+
     def missing(self, required: Iterable[str]) -> tuple[str, ...]:
         """Return missing capabilities that are not available.
 

@@ -652,23 +652,7 @@ def _handle_actions_execute(provider, args) -> None:
     action_id = getattr(args, "action_id")
     auto_yes = getattr(args, "yes", False)
 
-    # First confirm if not already confirmed
-    confirm_result = provider.handle_tool_call("personal_assistant", {
-        "action": "opportunity_action_confirm",
-        "action_id": action_id,
-        "confirm": auto_yes,
-    })
-    confirm_data = json.loads(confirm_result)
-
-    if not confirm_data.get("success"):
-        error = confirm_data.get("error", {})
-        if error.get("code") == "opportunity_action_not_found":
-            print(f"Action #{action_id} not found.", file=sys.stderr)
-        else:
-            print(f"Error: {error.get('message', str(confirm_data))}", file=sys.stderr)
-        sys.exit(1)
-
-    # Execute
+    # Execute directly — provider handles confirm logic internally
     result = provider.handle_tool_call("personal_assistant", {
         "action": "opportunity_action_execute",
         "action_id": action_id,
@@ -681,6 +665,9 @@ def _handle_actions_execute(provider, args) -> None:
         result_data = data.get("result", {})
         if result_data:
             print(f"Result: {json.dumps(result_data, ensure_ascii=False)}")
+    elif data.get("error", {}).get("code") == "opportunity_action_not_found":
+        print(f"Action #{action_id} not found.", file=sys.stderr)
+        sys.exit(1)
     elif data.get("status") == "needs_setup":
         missing = data.get("missing_capabilities", [])
         print(f"Needs setup: {', '.join(missing)}")
@@ -688,7 +675,7 @@ def _handle_actions_execute(provider, args) -> None:
     elif data.get("status") == "blocked":
         print(f"Action blocked: {data.get('message', '')}")
         sys.exit(1)
-    elif data.get("status") == "planned":
+    elif data.get("status") in ("planned", "confirmed"):
         print(f"Confirmation needed for action #{action_id}.")
         print(f"Prompt: {data.get('confirmation_prompt', '')}")
         print(f"Run with --yes to confirm and execute.")

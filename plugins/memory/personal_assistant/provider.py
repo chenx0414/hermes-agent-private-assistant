@@ -31,6 +31,9 @@ from .identity_resolver import IdentityResolver
 from .category_mapper import fact_type_to_category_code, category_code_to_fact_type, normalize_category
 from .subject_resolver import MemorySubjectResolver
 from .general_taxonomy import GENERAL_CATEGORY_CODES, CATEGORY_TO_SUBJECT_TYPE
+from .personas import get_builtin_profile, list_builtin_persona_keys, merge_profile
+from .persona_repository import PersonaRepository
+from .persona_context import PersonaContextBuilder
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +78,10 @@ class PersonalAssistantProvider(MemoryProvider):
         self._semantic_index_available: bool = False
         # Dynamic memory injection
         self._injection_manager: Any = None
+        # Persona system
+        self._persona_repo: Optional[PersonaRepository] = None
+        self._persona_context_builder: Optional[PersonaContextBuilder] = None
+        self._persona_enabled: bool = True
 
     @property
     def name(self) -> str:
@@ -112,6 +119,17 @@ class PersonalAssistantProvider(MemoryProvider):
             # Initialize owner and primary person at startup to ensure they exist
             self._get_or_create_user("placeholder")  # Uses DEFAULT_OWNER_USERNAME internally
             self._get_or_create_primary_person("placeholder")  # Uses DEFAULT_OWNER_USERNAME internally
+
+            # Auto-set default persona if none configured (spec section 15)
+            if self._persona_enabled and self._persona_repo is not None:
+                try:
+                    owner_id = self._get_default_user_id()
+                    default = self._persona_repo.get_default_persona(owner_id)
+                    if default is None:
+                        self._persona_repo.set_default_persona(owner_id, "life_manager")
+                        logger.info("Auto-set default persona to life_manager")
+                except Exception as e:
+                    logger.debug("Could not set default persona: %s", e)
 
             # Locale: explicit kwarg > profile preference > auto-detect
             if "locale" in kwargs:
@@ -178,6 +196,9 @@ class PersonalAssistantProvider(MemoryProvider):
             user_repo=self._user_repo,
             config=MemoryInjectionConfig(),
         )
+
+        # Initialize persona system
+        self._init_persona_system()
 
         # Initialize opportunity system (degraded mode if fails per spec section 13.1)
         self._init_opportunity_system()
@@ -288,6 +309,35 @@ class PersonalAssistantProvider(MemoryProvider):
             self._action_repo = None
             self._action_planner = None
             self._action_executor = None
+
+    def _init_persona_system(self) -> None:
+        """Initialize persona system with schema and builtins.
+
+        Per spec section 16.1: persona schema failure degrades gracefully.
+        """
+        try:
+            self._persona_repo = PersonaRepository(self._conn)
+
+            # Ensure schema exists
+            schema_ok = self._persona_repo.ensure_schema()
+            if not schema_ok:
+                logger.warning("Persona schema init failed, persona disabled")
+                self._persona_enabled = False
+                return
+
+            # Seed builtin personas (idempotent)
+            seeded = self._persona_repo.seed_builtin_personas()
+            if seeded > 0:
+                logger.info("Seeded %d builtin personas", seeded)
+
+            self._persona_context_builder = PersonaContextBuilder()
+            self._persona_enabled = True
+            logger.info("Persona system initialized")
+        except Exception as e:
+            logger.warning("Persona system init failed (degraded): %s", e)
+            self._persona_repo = None
+            self._persona_context_builder = None
+            self._persona_enabled = False
 
     def _ensure_opportunity_action_schema(self) -> None:
         """Ensure memory_opportunity_actions table exists.
@@ -1190,15 +1240,56 @@ class PersonalAssistantProvider(MemoryProvider):
         """Called at the start of each turn."""
         self._turn_count = turn_number
 
-    def system_prompt_block(self) -> str:
-        """Return bilingual system prompt with memory context."""
+    def system_prompt_block(self, session_id: str | None = None) -> str:
+        """Return bilingual system prompt with memory context and persona.
+
+        Per spec section 9: appends <persona-context> and
+        <persona-baseline-memory> blocks when persona is enabled.
+        """
         if not self._initialized:
             return ""
+
         facts = self._active_facts_from_repositories()
-        return build_system_prompt(
+        base = build_system_prompt(
             locale=self._locale,
             fact_count=len(facts),
         )
+
+        # Append persona context if enabled
+        if self._persona_enabled and self._persona_repo is not None:
+            try:
+                sid = session_id or self._session_id
+                owner_id = self._get_default_user_id()
+                if owner_id is not None:
+                    # Get effective persona
+                    effective = self._persona_repo.get_effective_persona(
+                        owner_id, sid
+                    )
+                    if effective is not None:
+                        persona_key = effective["persona_key"]
+                        profile = get_builtin_profile(persona_key)
+                        if profile is not None:
+                            # Merge with style overrides
+                            overrides = self._persona_repo.get_style_overrides(
+                                owner_id, persona_key
+                            )
+                            merged = merge_profile(profile, overrides)
+
+                            if self._persona_context_builder is not None:
+                                persona_block = (
+                                    self._persona_context_builder.build_system_block(
+                                        owner_user_id=owner_id,
+                                        profile=merged,
+                                        conn=self._conn,
+                                        locale=self._locale,
+                                    )
+                                )
+                                if persona_block:
+                                    return base + "\n\n" + persona_block
+            except Exception as e:
+                logger.debug("Persona context injection failed: %s", e)
+
+        return base
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         """Prefetch relevant memories and opportunity suggestions for context injection.
@@ -1684,6 +1775,17 @@ class PersonalAssistantProvider(MemoryProvider):
             return self._action_opportunity_action_execute(args)
         elif action == "opportunity_action_cancel":
             return self._action_opportunity_action_cancel(args)
+        # Persona actions per spec section 14.1
+        elif action == "persona_list":
+            return self._action_persona_list(args)
+        elif action == "persona_get":
+            return self._action_persona_get(args)
+        elif action == "persona_set":
+            return self._action_persona_set(args)
+        elif action == "persona_update_style":
+            return self._action_persona_update_style(args)
+        elif action == "persona_preview":
+            return self._action_persona_preview(args)
         else:
             return json.dumps({"error": f"Unknown action: {action}"})
 
@@ -3309,6 +3411,264 @@ class PersonalAssistantProvider(MemoryProvider):
         except Exception as e:
             logger.error(f"Error in opportunity_action_cancel: {e}")
             return json.dumps({"success": False, "error": str(e)})
+
+    # ---- Persona action handlers (spec section 14.1) ----
+
+    def _action_persona_list(self, args: dict[str, Any]) -> str:
+        """Handle persona_list action."""
+        if self._persona_repo is None:
+            return json.dumps({"success": False, "error": "persona_not_available"})
+        try:
+            include_inactive = args.get("include_inactive", False)
+            owner_id = self._get_default_user_id()
+
+            if include_inactive:
+                personas = self._persona_repo.list_personas(owner_user_id=owner_id)
+            else:
+                personas = self._persona_repo.list_personas(owner_user_id=owner_id)
+                personas = [p for p in personas if p.get("is_active", 1) == 1]
+
+            # Format for API response (spec section 14.1)
+            result = []
+            for p in personas:
+                style_defaults = self._safe_parse_json(p.get("style_defaults_json", "{}"))
+                entry = {
+                    "key": p["persona_key"],
+                    "display_name": p["display_name"],
+                    "description": p.get("description", ""),
+                    "is_default": p.get("is_default", 0) == 1,
+                    "style": style_defaults,
+                }
+                result.append(entry)
+
+            return json.dumps({"success": True, "personas": result},
+                              ensure_ascii=False, default=str)
+        except Exception as e:
+            logger.error("Error in persona_list: %s", e)
+            return json.dumps({"success": False, "error": str(e)})
+
+    def _action_persona_get(self, args: dict[str, Any]) -> str:
+        """Handle persona_get action."""
+        if self._persona_repo is None:
+            return json.dumps({"success": False, "error": "persona_not_available"})
+        try:
+            persona_key = args.get("persona_key")
+            if not persona_key:
+                return json.dumps({"success": False, "error": "persona_key required"})
+
+            owner_id = self._get_default_user_id()
+            db_persona = self._persona_repo.get_persona(persona_key)
+            if db_persona is None:
+                return json.dumps({"success": False, "error": "persona_not_found"})
+
+            profile = get_builtin_profile(persona_key)
+            if profile is not None:
+                overrides = self._persona_repo.get_style_overrides(owner_id, persona_key)
+                merged = merge_profile(profile, overrides)
+                policy = merged.policy
+
+                # Format response (spec section 14.1)
+                high_cats = [k for k, v in policy.baseline_category_weights.items() if v >= 0.7]
+                entry = {
+                    "key": merged.key,
+                    "display_name": merged.display_name,
+                    "description": merged.description,
+                    "is_builtin": db_persona.get("is_builtin", 0) == 1,
+                    "is_default": False,
+                    "style": {
+                        "tone": merged.style.tone,
+                        "verbosity": merged.style.verbosity,
+                        "initiative": merged.style.initiative,
+                        "user_address": merged.style.user_address,
+                    },
+                    "policy_summary": {
+                        "high_priority_categories": high_cats,
+                        "baseline_limit": policy.baseline_limit,
+                        "dynamic_limit": policy.dynamic_limit,
+                    },
+                }
+
+                # Check if this is default
+                default_p = self._persona_repo.get_default_persona(owner_id)
+                if default_p is not None and default_p["persona_key"] == persona_key:
+                    entry["is_default"] = True
+
+                return json.dumps({"success": True, "persona": entry},
+                                  ensure_ascii=False, default=str)
+            else:
+                return json.dumps({
+                    "success": True,
+                    "persona": {
+                        "key": persona_key,
+                        "display_name": db_persona.get("display_name", persona_key),
+                    },
+                }, ensure_ascii=False, default=str)
+        except Exception as e:
+            logger.error("Error in persona_get: %s", e)
+            return json.dumps({"success": False, "error": str(e)})
+
+    def _action_persona_set(self, args: dict[str, Any]) -> str:
+        """Handle persona_set action."""
+        if self._persona_repo is None:
+            return json.dumps({"success": False, "error": "persona_not_available"})
+        try:
+            persona_key = args.get("persona_key")
+            scope = args.get("scope", "default")
+            session_id = args.get("session_id", self._session_id)
+            apply_now = args.get("apply_now", False)
+
+            if not persona_key:
+                return json.dumps({"success": False, "error": "persona_key required"})
+
+            if apply_now:
+                return json.dumps({
+                    "success": False,
+                    "error": "unsupported_apply_now",
+                    "message": "Apply-now not supported in MVP. Will take effect next session.",
+                })
+
+            owner_id = self._get_default_user_id()
+
+            if scope == "default":
+                self._persona_repo.set_default_persona(owner_id, persona_key)
+                return json.dumps({
+                    "success": True,
+                    "persona_key": persona_key,
+                    "scope": "default",
+                    "message": f"Default persona set to {persona_key}",
+                }, ensure_ascii=False)
+            elif scope in ("session", "next_session"):
+                self._persona_repo.set_session_persona(
+                    owner_user_id=owner_id,
+                    session_id=session_id,
+                    persona_key=persona_key,
+                )
+                return json.dumps({
+                    "success": True,
+                    "persona_key": persona_key,
+                    "scope": scope,
+                    "session_id": session_id,
+                    "message": f"Session persona set to {persona_key}",
+                }, ensure_ascii=False)
+            else:
+                return json.dumps({"success": False, "error": f"Invalid scope: {scope}"})
+        except ValueError as e:
+            return json.dumps({"success": False, "error": str(e)})
+        except Exception as e:
+            logger.error("Error in persona_set: %s", e)
+            return json.dumps({"success": False, "error": str(e)})
+
+    def _action_persona_update_style(self, args: dict[str, Any]) -> str:
+        """Handle persona_update_style action.
+
+        Per spec section 14.1: updates style overrides for a persona.
+        Safety boundaries cannot be overridden (spec section 18.2).
+        """
+        if self._persona_repo is None:
+            return json.dumps({"success": False, "error": "persona_not_available"})
+        try:
+            persona_key = args.get("persona_key")
+            style = args.get("style", {})
+
+            if not persona_key:
+                return json.dumps({"success": False, "error": "persona_key required"})
+            if not style:
+                return json.dumps({"success": False, "error": "style required"})
+
+            # Whitelist allowed fields (spec section 14.1)
+            allowed_fields = {
+                "tone", "verbosity", "initiative", "user_address",
+                "closeness", "custom_instructions",
+            }
+            filtered = {k: v for k, v in style.items() if k in allowed_fields}
+            if not filtered:
+                return json.dumps({
+                    "success": False,
+                    "error": "no_valid_fields",
+                    "message": f"Allowed fields: {', '.join(sorted(allowed_fields))}",
+                })
+
+            owner_id = self._get_default_user_id()
+            result = self._persona_repo.update_style_overrides(
+                owner_id, persona_key, filtered,
+            )
+
+            return json.dumps({
+                "success": True,
+                "persona_key": persona_key,
+                "updated_fields": list(filtered.keys()),
+            }, ensure_ascii=False, default=str)
+        except Exception as e:
+            logger.error("Error in persona_update_style: %s", e)
+            return json.dumps({"success": False, "error": str(e)})
+
+    def _action_persona_preview(self, args: dict[str, Any]) -> str:
+        """Handle persona_preview action.
+
+        Per spec section 14.1: preview persona injection content
+        without changing state.
+        """
+        if self._persona_repo is None or self._persona_context_builder is None:
+            return json.dumps({"success": False, "error": "persona_not_available"})
+        try:
+            persona_key = args.get("persona_key")
+            limit = args.get("limit", 8)
+
+            if not persona_key:
+                return json.dumps({"success": False, "error": "persona_key required"})
+
+            profile = get_builtin_profile(persona_key)
+            if profile is None:
+                return json.dumps({"success": False, "error": "persona_not_found"})
+
+            owner_id = self._get_default_user_id()
+
+            # Apply any user overrides
+            overrides = self._persona_repo.get_style_overrides(owner_id, persona_key)
+            merged = merge_profile(profile, overrides)
+
+            # Build blocks
+            persona_block = self._persona_context_builder.build_persona_block(
+                merged, locale=self._locale,
+            )
+            baseline_block = self._persona_context_builder.build_baseline_memory_block(
+                owner_id, merged, self._conn, limit=limit,
+            )
+
+            # Parse baseline memories for structured output
+            import re
+            baseline_memories = []
+            memory_pattern = re.compile(r"- \[([^\]]+)\] (.+)")
+            for line in baseline_block.split("\n"):
+                match = memory_pattern.match(line)
+                if match:
+                    baseline_memories.append({
+                        "label": match.group(1),
+                        "content": match.group(2),
+                        "score": 0.0,
+                    })
+
+            rendered = f"{persona_block}\n\n{baseline_block}"
+
+            return json.dumps({
+                "success": True,
+                "persona_context": persona_block,
+                "baseline_memories": baseline_memories,
+                "rendered": rendered,
+            }, ensure_ascii=False, default=str)
+        except Exception as e:
+            logger.error("Error in persona_preview: %s", e)
+            return json.dumps({"success": False, "error": str(e)})
+
+    @staticmethod
+    def _safe_parse_json(raw: str) -> dict:
+        """Parse JSON safely, returning empty dict on failure."""
+        if not raw:
+            return {}
+        try:
+            return json.loads(raw) if isinstance(raw, str) else raw
+        except (json.JSONDecodeError, TypeError):
+            return {}
 
     # Public API methods for opportunity actions
 

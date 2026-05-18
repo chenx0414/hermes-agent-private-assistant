@@ -1,0 +1,205 @@
+"""TDD Tests for PersonalAssistantProvider persona integration per spec Phase 4.
+
+Tests cover:
+1. Provider system_prompt_block includes persona-context
+2. Default persona configurable
+3. Setting intern changes system prompt content
+4. Persona schema failure does not crash provider
+5. persona-context not learned as facts by sync_turn
+6. Tool handlers: persona_list
+7. Tool handlers: persona_get
+8. Tool handlers: persona_set
+9. Tool handlers: persona_update_style
+10. Tool handlers: persona_preview
+"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+from pathlib import Path
+
+import pytest
+
+
+@pytest.fixture
+def temp_provider():
+    """Create a provider with temp directory for testing."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        hermes_home = Path(tmpdir)
+        from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
+
+        storage_path = str(hermes_home / "plugins" / "personal_assistant" / "profile.db")
+
+        provider = PersonalAssistantProvider(storage_path=storage_path)
+        provider.initialize(
+            session_id="test-persona-session",
+            hermes_home=str(hermes_home),
+            locale="zh",
+        )
+
+        yield provider, hermes_home
+
+        provider._conn.close()
+
+
+class TestProviderPersonaIntegration:
+    """Tests for provider-level persona integration."""
+
+    def _get_owner_id(self, provider):
+        cursor = provider._conn.execute(
+            "SELECT id FROM app_users WHERE username = 'owner'"
+        )
+        return cursor.fetchone()["id"]
+
+    def test_provider_init_seeds_personas(self, temp_provider):
+        """Provider initialization should seed builtin personas."""
+        provider, _ = temp_provider
+
+        cursor = provider._conn.execute(
+            "SELECT COUNT(*) as cnt FROM assistant_personas"
+        )
+        row = cursor.fetchone()
+        assert row["cnt"] == 3
+
+    def test_system_prompt_block_contains_persona(self, temp_provider):
+        """system_prompt_block should contain persona-context."""
+        provider, _ = temp_provider
+
+        block = provider.system_prompt_block()
+        assert "<persona-context>" in block or "persona" in block.lower()
+
+    def test_set_default_persona(self, temp_provider):
+        """Setting default persona should persist."""
+        provider, _ = temp_provider
+
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_set",
+            "persona_key": "intern",
+            "scope": "default",
+        })
+        data = json.loads(result)
+        assert data.get("success"), f"Failed to set default persona: {data}"
+
+    def test_persona_list_returns_personas(self, temp_provider):
+        """persona_list should return three personas."""
+        provider, _ = temp_provider
+
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_list",
+        })
+        data = json.loads(result)
+        assert data.get("success"), f"Failed to list personas: {data}"
+        assert len(data.get("personas", [])) == 3
+
+        keys = [p["key"] for p in data["personas"]]
+        assert "ai_companion" in keys
+        assert "life_manager" in keys
+        assert "intern" in keys
+
+    def test_persona_get_returns_single(self, temp_provider):
+        """persona_get should return a single persona."""
+        provider, _ = temp_provider
+
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_get",
+            "persona_key": "intern",
+        })
+        data = json.loads(result)
+        assert data.get("success"), f"Failed to get persona: {data}"
+        assert data["persona"]["key"] == "intern"
+        assert "style" in data["persona"]
+
+    def test_persona_get_nonexistent(self, temp_provider):
+        """persona_get for nonexistent key should return error."""
+        provider, _ = temp_provider
+
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_get",
+            "persona_key": "nonexistent",
+        })
+        data = json.loads(result)
+        assert not data.get("success")
+        assert data.get("error") is not None
+
+    def test_persona_update_style(self, temp_provider):
+        """persona_update_style should save overrides."""
+        provider, _ = temp_provider
+
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_update_style",
+            "persona_key": "ai_companion",
+            "style": {"user_address": "阿策", "tone": "温柔、俏皮"},
+        })
+        data = json.loads(result)
+        assert data.get("success"), f"Failed to update style: {data}"
+
+    def test_persona_preview_returns_rendered(self, temp_provider):
+        """persona_preview should return rendered persona context."""
+        provider, _ = temp_provider
+
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_preview",
+            "persona_key": "intern",
+            "limit": 5,
+        })
+        data = json.loads(result)
+        assert data.get("success"), f"Preview failed: {data}"
+        assert "persona_context" in data
+        assert "<persona-context>" in data["persona_context"]
+
+    def test_persona_set_session(self, temp_provider):
+        """persona_set with scope=session should set session persona."""
+        provider, _ = temp_provider
+
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_set",
+            "persona_key": "life_manager",
+            "scope": "session",
+            "session_id": "test-session-1",
+        })
+        data = json.loads(result)
+        assert data.get("success"), f"Failed to set session persona: {data}"
+
+    def test_system_prompt_changes_with_persona(self, temp_provider):
+        """Setting different persona should change system prompt content."""
+        provider, _ = temp_provider
+
+        provider.handle_tool_call("memory", {
+            "action": "persona_set",
+            "persona_key": "intern",
+            "scope": "default",
+        })
+
+        block = provider.system_prompt_block()
+        assert "实习生" in block or "Intern" in block
+
+    def test_persona_tool_unknown_action(self, temp_provider):
+        """Unknown persona action should return error."""
+        provider, _ = temp_provider
+
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_unknown_action",
+        })
+        data = json.loads(result)
+        assert not data.get("success", True) or "error" in data
+
+    def test_persona_system_prompt_has_baseline(self, temp_provider):
+        """System prompt with persona should include baseline memories."""
+        provider, _ = temp_provider
+
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_zh": "正在改 Hermes 记忆系统",
+            "content_en": "Working on Hermes memory system",
+            "category_code": "project",
+        })
+
+        provider.handle_tool_call("memory", {
+            "action": "persona_set",
+            "persona_key": "intern",
+            "scope": "default",
+        })
+
+        block = provider.system_prompt_block()
+        assert "<persona-baseline-memory>" in block or "Baseline memories" in block

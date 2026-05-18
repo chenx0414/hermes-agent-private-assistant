@@ -155,6 +155,42 @@ def register_cli(subparsers) -> None:
     actions_cancel = actions_subparsers.add_parser("cancel", help="Cancel a planned action")
     actions_cancel.add_argument("action_id", type=int, help="Action ID to cancel")
 
+    # hermes personal_assistant persona
+    persona_sub = sub.add_parser("persona", help="Manage personas")
+    persona_subparsers = persona_sub.add_subparsers(dest="persona_command", help="Persona commands")
+
+    # hermes personal_assistant persona list
+    persona_list = persona_subparsers.add_parser("list", help="List available personas")
+    persona_list.add_argument("--include-inactive", action="store_true", help="Include inactive personas")
+    persona_list.add_argument("--locale", "-l", default="en", help="Language (en/zh)")
+
+    # hermes personal_assistant persona get <key>
+    persona_get = persona_subparsers.add_parser("get", help="Get persona details")
+    persona_get.add_argument("persona_key", help="Persona key")
+    persona_get.add_argument("--locale", "-l", default="en", help="Language (en/zh)")
+
+    # hermes personal_assistant persona set <key>
+    persona_set = persona_subparsers.add_parser("set", help="Set default or session persona")
+    persona_set.add_argument("persona_key", help="Persona key")
+    persona_set.add_argument("--default", action="store_true", help="Set as default persona")
+    persona_set.add_argument("--session", help="Set for a specific session ID")
+    persona_set.add_argument("--locale", "-l", default="en", help="Language (en/zh)")
+
+    # hermes personal_assistant persona style <key>
+    persona_style = persona_subparsers.add_parser("style", help="Update persona style")
+    persona_style.add_argument("persona_key", help="Persona key")
+    persona_style.add_argument("--tone", help="Tone setting")
+    persona_style.add_argument("--verbosity", choices=["concise", "medium", "verbose"], help="Verbosity level")
+    persona_style.add_argument("--initiative", choices=["gentle", "moderate", "action_oriented"], help="Initiative level")
+    persona_style.add_argument("--user-address", help="How the persona addresses you")
+    persona_style.add_argument("--locale", "-l", default="en", help="Language (en/zh)")
+
+    # hermes personal_assistant persona preview <key>
+    persona_preview = persona_subparsers.add_parser("preview", help="Preview persona injection")
+    persona_preview.add_argument("persona_key", help="Persona key")
+    persona_preview.add_argument("--limit", type=int, default=8, help="Max baseline memories")
+    persona_preview.add_argument("--locale", "-l", default="en", help="Language (en/zh)")
+
 
 def personal_assistant_command(args) -> None:
     """Handler for hermes personal_assistant CLI command."""
@@ -196,6 +232,8 @@ def personal_assistant_command(args) -> None:
         _handle_person(provider, args)
     elif action == "opportunities":
         _handle_opportunities(provider, args)
+    elif action == "persona":
+        _handle_persona(provider, args)
     else:
         print("Usage: hermes personal_assistant [list|add|remove|stats|suggest|search|evolve|update]")
         print("Run 'hermes personal_assistant list --help' for more options")
@@ -448,6 +486,64 @@ def _handle_person(provider, args) -> None:
     else:
         print("Usage: hermes personal_assistant person [add|list|show]")
         print("Run 'hermes personal_assistant person add --help' for more options")
+
+
+def _handle_persona(provider, args) -> None:
+    """Dispatch to persona subcommand handler."""
+    persona_cmd = getattr(args, "persona_command", None)
+    locale = get_locale_from_args(args)
+
+    if persona_cmd == "list":
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_list",
+            "include_inactive": getattr(args, "include_inactive", False),
+        })
+    elif persona_cmd == "get":
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_get",
+            "persona_key": getattr(args, "persona_key", ""),
+        })
+    elif persona_cmd == "set":
+        persona_key = getattr(args, "persona_key", "")
+        is_default = getattr(args, "default", False)
+        session_id = getattr(args, "session", None)
+        if is_default:
+            scope = "default"
+        elif session_id:
+            scope = "session"
+        else:
+            scope = "default"
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_set",
+            "persona_key": persona_key,
+            "scope": scope,
+            "session_id": session_id or "",
+        })
+    elif persona_cmd == "style":
+        persona_key = getattr(args, "persona_key", "")
+        style = {}
+        for field in ("tone", "verbosity", "initiative", "user_address"):
+            val = getattr(args, field.replace("-", "_"), None)
+            if val:
+                style[field] = val
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_update_style",
+            "persona_key": persona_key,
+            "style": style,
+        })
+    elif persona_cmd == "preview":
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_preview",
+            "persona_key": getattr(args, "persona_key", ""),
+            "limit": getattr(args, "limit", 8),
+        })
+    else:
+        print("Usage: hermes personal_assistant persona [list|get|set|style|preview]")
+        print("Run 'hermes personal_assistant persona list --help' for more options")
+        return
+
+    data = json.loads(result)
+    print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
 def _handle_opportunities(provider, args) -> None:

@@ -5738,8 +5738,9 @@ class HermesCLI:
     def _handle_persona_command(self, cmd: str) -> None:
         """Handle /persona command — manage personal assistant persona.
 
-        Delegates to the personal_assistant provider via the agent's
-        MemoryManager if available.
+        Tries agent's MemoryManager first; falls back to building a
+        lightweight MemoryManager from config so ``/persona status`` and
+        ``/persona set`` work before any session starts.
         """
         from hermes_cli.persona_cmd import format_persona_result, parse_persona_command
 
@@ -5750,14 +5751,32 @@ class HermesCLI:
             print(f"  Persona error: {parsed['error']}")
             return
 
-        if not hasattr(self, "agent") or self.agent is None:
-            print(
-                "  Persona management requires an active session.\n"
-                "  Start a new session with /new first."
-            )
-            return
+        # Try running agent first
+        memory_manager = getattr(getattr(self, "agent", None), "_memory_manager", None)
 
-        memory_manager = getattr(self.agent, "_memory_manager", None)
+        # Fallback: build lightweight MemoryManager from config
+        if memory_manager is None:
+            try:
+                from hermes_cli.config import load_config
+                from agent.memory_manager import MemoryManager
+                from plugins.memory import load_memory_provider
+
+                config = load_config()
+                provider_name = config.get("memory", {}).get("provider", "")
+                if provider_name:
+                    provider = load_memory_provider(provider_name)
+                    if provider and provider.is_available():
+                        mm = MemoryManager()
+                        mm.add_provider(provider)
+                        from hermes_constants import get_hermes_home
+                        mm.initialize_all(
+                            session_id="cli-persona",
+                            hermes_home=str(get_hermes_home()),
+                        )
+                        memory_manager = mm
+            except Exception:
+                pass
+
         if memory_manager is None:
             print(
                 "  No memory provider active.\n"

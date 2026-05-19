@@ -3669,6 +3669,16 @@ class PersonalAssistantProvider(MemoryProvider):
                 "tone", "verbosity", "initiative", "user_address",
                 "closeness", "custom_instructions",
             }
+            unknown = [k for k in style if k not in allowed_fields]
+            if unknown:
+                return json.dumps({
+                    "success": False,
+                    "error": "unsupported_style_field",
+                    "message": (
+                        f"Unsupported style field(s): {', '.join(unknown)}. "
+                        f"Allowed: {', '.join(sorted(allowed_fields))}"
+                    ),
+                })
             filtered = {k: v for k, v in style.items() if k in allowed_fields}
             if not filtered:
                 return json.dumps({

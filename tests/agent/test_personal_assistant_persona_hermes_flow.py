@@ -12,12 +12,22 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
+import types
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+# Stub missing optional deps before importing run_agent (same pattern as
+# tests/run_agent/test_anthropic_error_handling.py).
+sys.modules.setdefault("fire", types.SimpleNamespace(Fire=lambda *a, **k: None))
+sys.modules.setdefault("firecrawl", types.SimpleNamespace(Firecrawl=object))
+sys.modules.setdefault("fal_client", types.SimpleNamespace())
+
+import run_agent
 from agent.memory_manager import MemoryManager, build_memory_context_block, sanitize_context
 
 
@@ -225,3 +235,267 @@ class TestPersonaHermesFlow:
         assert "persona_key" in result
         assert "source" in result
         assert "memory_focus" in result
+
+
+# ---------------------------------------------------------------------------
+# P2: Real AIAgent instantiation with mocked completion client
+# ---------------------------------------------------------------------------
+
+
+class TestAIAgentPersonaIntegration:
+    """Tests that instantiate AIAgent(skip_memory=False) with a mocked API.
+
+    These tests verify the full integration path from config.yaml through
+    AIAgent.__init__ into the memory provider, system prompt, prefetch,
+    and API-call-time memory injection.
+    """
+
+    def test_aiagent_loads_memory_manager_from_config(
+        self, monkeypatch, tmp_path,
+    ):
+        """AIAgent(skip_memory=False) loads personal_assistant from config."""
+        import yaml
+
+        self._setup_hermes_home(tmp_path, monkeypatch)
+        self._patch_heavy_deps(monkeypatch)
+
+        agent = self._make_agent("test-mem-load")
+        try:
+            assert agent._memory_manager is not None
+            assert agent._memory_manager.get_provider("personal_assistant") is not None
+        finally:
+            self._cleanup_agent(agent)
+
+    def test_system_prompt_includes_persona_context(
+        self, monkeypatch, tmp_path,
+    ):
+        """System prompt from AIAgent._build_system_prompt has persona-context."""
+        import yaml
+
+        self._setup_hermes_home(tmp_path, monkeypatch)
+        self._patch_heavy_deps(monkeypatch)
+
+        agent = self._make_agent("test-sys-prompt")
+        try:
+            agent._memory_manager.call_memory_action(
+                "personal_assistant", "add", {
+                    "content_zh": "跑测试使用 scripts/run_tests.sh",
+                    "category": "project_convention",
+                    "subject_type": "project",
+                    "subject_key": "hermes-agent",
+                    "subject_name": "Hermes Agent",
+                },
+            )
+            sys_prompt = agent._build_system_prompt()
+            assert "<persona-context>" in sys_prompt
+            assert "<persona-baseline-memory>" in sys_prompt
+        finally:
+            self._cleanup_agent(agent)
+
+    def test_api_messages_contain_memory_injection(
+        self, monkeypatch, tmp_path,
+    ):
+        """API-call-time copy has memory injection; persisted messages don't."""
+        import yaml
+
+        self._setup_hermes_home(tmp_path, monkeypatch)
+        self._patch_heavy_deps(monkeypatch)
+
+        agent = self._make_agent("test-mem-inject")
+        try:
+            # Add a test memory
+            result = agent._memory_manager.call_memory_action(
+                "personal_assistant", "add", {
+                    "content_zh": "跑测试使用 scripts/run_tests.sh",
+                    "category": "project_convention",
+                    "subject_type": "project",
+                    "subject_key": "hermes-agent",
+                    "subject_name": "Hermes Agent",
+                },
+            )
+            assert result.get("success"), f"add memory failed: {result}"
+
+            # Capture API kwargs
+            captured: dict = {}
+
+            def _fake_api_call(api_kwargs, **extra):
+                captured["api_kwargs"] = api_kwargs
+                return SimpleNamespace(
+                    content=[SimpleNamespace(type="text", text="Hello!")],
+                    stop_reason="end_turn",
+                    usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+                    model="claude-sonnet-4-6-20250514",
+                )
+
+            agent._interruptible_api_call = _fake_api_call
+            agent._disable_streaming = True
+
+            agent.run_conversation("这个 repo 怎么跑测试")
+
+            assert captured.get("api_kwargs") is not None, "API call was not intercepted"
+
+            kw = captured["api_kwargs"]
+            # The Anthropic transport puts the system prompt in the "system" key
+            assert "system" in kw, f"expected 'system' key in api_kwargs, got {list(kw.keys())}"
+            # The "system" field is a list of Anthropic content blocks
+            system_blocks = kw["system"]
+            if isinstance(system_blocks, list):
+                system_text = " ".join(
+                    b.get("text", "") for b in system_blocks if isinstance(b, dict)
+                )
+            else:
+                system_text = str(system_blocks)
+            assert "<persona-context>" in system_text, (
+                f"system prompt missing persona-context. Got: {system_text[:300]}..."
+            )
+
+            # The user message should have <memory-context> injection
+            assert "messages" in kw, f"expected 'messages' key in api_kwargs"
+            user_msgs = [m for m in kw["messages"] if m.get("role") == "user"]
+            assert user_msgs, f"no user messages in {kw['messages']}"
+            user_content = str(user_msgs[0].get("content", ""))
+            assert "<memory-context>" in user_content, (
+                f"user message missing memory injection. Got: {user_content[:300]}..."
+            )
+        finally:
+            self._cleanup_agent(agent)
+
+    def test_persona_changes_affect_system_prompt(
+        self, monkeypatch, tmp_path,
+    ):
+        """Changing persona via agent memory manager changes system prompt."""
+        import yaml
+
+        self._setup_hermes_home(tmp_path, monkeypatch)
+        self._patch_heavy_deps(monkeypatch)
+
+        agent = self._make_agent("test-persona-change")
+        try:
+            # Default persona
+            sys_prompt_default = agent._build_system_prompt()
+            assert "<persona-context>" in sys_prompt_default
+
+            # Switch to intern persona
+            agent._memory_manager.call_memory_action(
+                "personal_assistant", "persona_set", {
+                    "persona_key": "intern",
+                    "persona_scope": "default",
+                },
+            )
+            sys_prompt_intern = agent._build_system_prompt()
+            assert "实习生" in sys_prompt_intern or "intern" in sys_prompt_intern.lower()
+        finally:
+            self._cleanup_agent(agent)
+
+    def test_persisted_messages_clean_after_run_conversation(
+        self, monkeypatch, tmp_path,
+    ):
+        """Messages list (persisted) should not have memory-context after run."""
+        import yaml
+
+        self._setup_hermes_home(tmp_path, monkeypatch)
+        self._patch_heavy_deps(monkeypatch)
+
+        agent = self._make_agent("test-persist-clean")
+        try:
+            agent._memory_manager.call_memory_action(
+                "personal_assistant", "add", {
+                    "content_zh": "测试记忆",
+                    "category": "personal_basic",
+                },
+            )
+
+            captured: dict = {}
+
+            def _fake_api_call(api_kwargs, **extra):
+                captured["api_kwargs"] = api_kwargs
+                return SimpleNamespace(
+                    content=[SimpleNamespace(type="text", text="ok")],
+                    stop_reason="end_turn",
+                    usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+                    model="claude-sonnet-4-6-20250514",
+                )
+
+            agent._interruptible_api_call = _fake_api_call
+            agent._disable_streaming = True
+
+            result = agent.run_conversation("你好")
+
+            # The persisted messages (in result["messages"]) should NOT
+            # contain <memory-context>. Only the API copy has injection.
+            persisted = result.get("messages", [])
+            persisted_text = json.dumps(persisted, ensure_ascii=False)
+            assert "<memory-context>" not in persisted_text, (
+                "Persisted messages contain memory injection!"
+            )
+        finally:
+            self._cleanup_agent(agent)
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _setup_hermes_home(tmp_path, monkeypatch):
+        """Create temp HERMES_HOME with config.yaml for personal_assistant."""
+        import yaml
+
+        hermes_home = tmp_path / "hermes"
+        hermes_home.mkdir(parents=True, exist_ok=True)
+        (hermes_home / "config.yaml").write_text(yaml.safe_dump({
+            "memory": {"provider": "personal_assistant"},
+        }))
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("HERMES_TOOL_PROGRESS", "false")
+        # Provide a fake API key so the anthropic client init doesn't fail
+        monkeypatch.setenv("ANTHROPIC_TOKEN", "sk-ant-api03-test-persona-e2e")
+
+    @staticmethod
+    def _patch_heavy_deps(monkeypatch):
+        """Patch heavy AIAgent init dependencies."""
+        monkeypatch.setattr(
+            "agent.anthropic_adapter.build_anthropic_client",
+            lambda *a, **kw: MagicMock(),
+        )
+        monkeypatch.setattr(
+            run_agent, "get_tool_definitions", lambda **kw: [],
+        )
+        monkeypatch.setattr(
+            run_agent, "check_toolset_requirements", lambda: {},
+        )
+
+    @staticmethod
+    def _make_agent(session_id: str):
+        """Create an AIAgent subclass with skip_memory=False."""
+
+        class _PersonaTestAgent(run_agent.AIAgent):
+            def __init__(self, *args, **kwargs):
+                kwargs.setdefault("skip_context_files", True)
+                kwargs.setdefault("skip_memory", False)
+                kwargs.setdefault("max_iterations", 1)
+                kwargs.setdefault("api_mode", "anthropic_messages")
+                kwargs.setdefault("provider", "anthropic")
+                kwargs.setdefault("session_id", session_id)
+                kwargs.setdefault("quiet_mode", True)
+                super().__init__(*args, **kwargs)
+                self._cleanup_task_resources = lambda task_id: None
+                self._persist_session = lambda messages, history=None: None
+                self._save_trajectory = lambda messages, user_message, completed: None
+                self._save_session_log = lambda messages: None
+
+        return _PersonaTestAgent()
+
+    @staticmethod
+    def _cleanup_agent(agent):
+        """Close agent's DB connections to avoid SQLite warnings."""
+        try:
+            if hasattr(agent, "_memory_manager") and agent._memory_manager:
+                for p in agent._memory_manager.providers:
+                    try:
+                        conn = getattr(p, "_conn", None)
+                        if conn:
+                            conn.close()
+                    except Exception:
+                        pass
+        except Exception:
+            pass

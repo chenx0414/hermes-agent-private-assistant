@@ -242,7 +242,7 @@ def _run_stdio_server() -> None:
                     response["error"] = {"code": -32601, "message": f"Unknown method: {method}"}
             except Exception as e:
                 logger.error("Error handling %s: %s", method, e)
-                response["error"] = {"code": -32603, "message": str(e)}
+                response["error"] = {"code": -32603, "message": "Internal error"}
 
             sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
             sys.stdout.flush()

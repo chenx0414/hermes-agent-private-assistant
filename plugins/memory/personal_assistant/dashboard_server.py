@@ -48,8 +48,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 action = args.pop("action", "")
                 result = self.provider.handle_tool_call("memory", {"action": action, **args})
                 self._json(json.loads(result))
-            except Exception as e:
-                self._json({"success": False, "error": str(e)}, 500)
+            except json.JSONDecodeError:
+                self._json({"success": False, "error": "Invalid JSON"}, 400)
+            except Exception:
+                self._json({"success": False, "error": "Internal error"}, 500)
         else:
             self._json({"error": "Not found"}, 404)
 
@@ -62,7 +64,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _json(self, data, status=200):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Origin", "http://localhost:8765")
         self.end_headers()
         self.wfile.write(json.dumps(data, ensure_ascii=False, default=str).encode())
 
@@ -78,7 +80,7 @@ def main():
     prov.initialize(session_id="dashboard", hermes_home=str(hermes_home), locale="zh")
     DashboardHandler.provider = prov
 
-    server = HTTPServer(("0.0.0.0", port), DashboardHandler)
+    server = HTTPServer(("127.0.0.1", port), DashboardHandler)
     print(f"Dashboard: http://localhost:{port}")
     try:
         server.serve_forever()

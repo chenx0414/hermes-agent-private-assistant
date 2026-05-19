@@ -99,6 +99,7 @@ input, select { background: #0f172a; border: 1px solid #334155; color: #e2e8f0; 
 </div>
 
 <script>
+function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 async function apiCall(action, args = {}) {
     try {
         const resp = await fetch('/api/memory', {
@@ -116,12 +117,12 @@ async function refreshStats() {
     const r = await apiCall('stats');
     const el = document.getElementById('stats-content');
     if (r.success || r.total !== undefined) {
-        el.innerHTML = `<div class="stat-row"><span class="stat-label">Total Facts</span><span class="stat-value">${r.total || 0}</span></div>
-        <div class="stat-row"><span class="stat-label">Total Turns</span><span class="stat-value">${r.total_turns || 0}</span></div>
-        <div class="stat-row"><span class="stat-label">Avg Trust</span><span class="stat-value">${(r.avg_trust || 0).toFixed(2)}</span></div>`;
+        el.innerHTML = `<div class="stat-row"><span class="stat-label">Total Facts</span><span class="stat-value">${esc(r.total || 0)}</span></div>
+        <div class="stat-row"><span class="stat-label">Total Turns</span><span class="stat-value">${esc(r.total_turns || 0)}</span></div>
+        <div class="stat-row"><span class="stat-label">Avg Trust</span><span class="stat-value">${esc((r.avg_trust || 0).toFixed(2))}</span></div>`;
         if (r.by_category) {
             Object.entries(r.by_category).forEach(([cat, count]) => {
-                el.innerHTML += `<div class="stat-row"><span class="stat-label">${cat}</span><span class="stat-value">${count}</span></div>`;
+                el.innerHTML += `<div class="stat-row"><span class="stat-label">${esc(cat)}</span><span class="stat-value">${esc(count)}</span></div>`;
             });
         }
     }
@@ -154,9 +155,9 @@ async function loadPersonas() {
     if (r.personas) {
         el.innerHTML = r.personas.map(p =>
             `<div class="persona-card">
-                <strong>${p.display_name}</strong> <code>${p.key}</code>
+                <strong>${esc(p.display_name)}</strong> <code>${esc(p.key)}</code>
                 ${p.is_default ? '<span class="badge active">default</span>' : ''}
-                <br><small style="color:#94a3b8">${p.description || ''}</small>
+                <br><small style="color:#94a3b8">${esc(p.description || '')}</small>
             </div>`
         ).join('');
     }

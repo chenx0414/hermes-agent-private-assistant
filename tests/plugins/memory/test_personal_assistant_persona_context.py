@@ -371,3 +371,53 @@ class TestPersonaContextBuilder:
         lines = re.findall(r"- \[([^\]]+)\]", block)
         categories = set(lines)
         assert len(categories) >= 2, f"Expected diverse categories, got: {categories}"
+
+    def test_user_address_injection_when_non_default(self, builder):
+        """When user_address is not '你', the block should include CRITICAL instruction."""
+        from plugins.memory.personal_assistant.personas import (
+            PersonaProfile,
+            PersonaStyle,
+            PersonaPolicy,
+        )
+        profile = PersonaProfile(
+            key="ai_companion",
+            display_name="AI 伴侣",
+            description="测试人设",
+            base_prompt="You are a test persona.",
+            style=PersonaStyle(
+                tone="测试语气",
+                user_address="小马",
+                closeness="close",
+            ),
+            policy=PersonaPolicy(),
+            safety_boundaries=("不假装真实人类伴侣关系",),
+        )
+        block = builder.build_persona_block(profile, locale="zh")
+
+        assert "CRITICAL" in block
+        assert '小马' in block
+        assert 'address the user as "小马"' in block
+
+    def test_user_address_no_injection_when_default(self, builder):
+        """When user_address is '你' (default), no CRITICAL instruction should appear."""
+        from plugins.memory.personal_assistant.personas import (
+            PersonaProfile,
+            PersonaStyle,
+            PersonaPolicy,
+        )
+        profile = PersonaProfile(
+            key="ai_companion",
+            display_name="AI 伴侣",
+            description="测试人设",
+            base_prompt="You are a test persona.",
+            style=PersonaStyle(
+                tone="测试语气",
+                user_address="你",
+                closeness="close",
+            ),
+            policy=PersonaPolicy(),
+            safety_boundaries=("不假装真实人类伴侣关系",),
+        )
+        block = builder.build_persona_block(profile, locale="zh")
+
+        assert "CRITICAL" not in block

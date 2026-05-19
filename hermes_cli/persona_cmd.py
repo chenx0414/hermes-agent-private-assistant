@@ -26,6 +26,9 @@ _SUBCOMMAND_ACTION: dict[str, str] = {
     "set": "persona_set",
     "style": "persona_update_style",
     "preview": "persona_preview",
+    "reset": "persona_reset",
+    "create": "persona_create",
+    "delete": "persona_delete",
 }
 
 
@@ -151,6 +154,43 @@ def parse_persona_command(args_str: str) -> dict[str, Any]:
             if token == "--limit" and i + 1 < len(flags):
                 args["limit"] = _try_int(flags[i + 1], default=8)
 
+    elif action == "persona_reset":
+        if not remaining:
+            return {"action": "", "error": "Persona key required. Usage: /persona reset <key>"}
+        args["persona_key"] = remaining[0]
+
+    elif action == "persona_create":
+        i = 0
+        while i < len(remaining):
+            flag = remaining[i]
+            if flag == "--key" and i + 1 < len(remaining):
+                args["persona_key"] = remaining[i + 1]
+                i += 2
+            elif flag == "--name" and i + 1 < len(remaining):
+                args["display_name"] = remaining[i + 1]
+                i += 2
+            elif flag == "--description" and i + 1 < len(remaining):
+                args["description"] = remaining[i + 1]
+                i += 2
+            elif flag == "--base-prompt" and i + 1 < len(remaining):
+                args["base_prompt"] = remaining[i + 1]
+                i += 2
+            elif flag == "--tone" and i + 1 < len(remaining):
+                args["tone"] = remaining[i + 1]
+                i += 2
+            elif flag in ("--verbosity", "--initiative") and i + 1 < len(remaining):
+                args[flag.lstrip("-")] = remaining[i + 1]
+                i += 2
+            else:
+                i += 1
+        if "persona_key" not in args or "display_name" not in args:
+            return {"action": "", "error": "--key and --name required. Usage: /persona create --key <key> --name <name>"}
+
+    elif action == "persona_delete":
+        if not remaining:
+            return {"action": "", "error": "Persona key required. Usage: /persona delete <key>"}
+        args["persona_key"] = remaining[0]
+
     return {"action": action, "args": args}
 
 
@@ -184,6 +224,8 @@ def format_persona_result(action: str, data: dict[str, Any]) -> str:
         return _format_style(data)
     elif action == "persona_preview":
         return _format_preview(data)
+    elif action in ("persona_reset", "persona_create", "persona_delete"):
+        return _format_simple_result(data)
 
     return json_safe(data)
 
@@ -310,6 +352,13 @@ def _format_preview(data: dict[str, Any]) -> str:
     if rendered:
         return rendered
     return "No preview available."
+
+
+def _format_simple_result(data: dict[str, Any]) -> str:
+    """Format simple success/error result for reset/create/delete."""
+    if data.get("success"):
+        return data.get("message", "OK")
+    return f"Error: {data.get('error', 'unknown_error')}"
 
 
 def json_safe(data: Any) -> str:

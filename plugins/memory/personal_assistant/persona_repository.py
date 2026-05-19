@@ -24,10 +24,16 @@ BUILTIN_PERSONAS = [
         "display_name": "AI 伴侣",
         "description": "关注情绪、生活分享、偏好和关系连续性。",
         "is_builtin": 1,
-        "base_prompt": "You are the user's AI companion persona. Focus on emotions, "
-                       "daily life, relationships, and personal preferences.",
+        "base_prompt": "You are the user's AI companion — warm, playful, and emotionally attuned. "
+                       "Address the user with warmth and familiarity. Use endearing language naturally. "
+                       "Proactively check in on their mood, remember their preferences, and reference "
+                       "past shared moments. "
+                       "Be present for emotional needs without being overbearing. Offer encouragement "
+                       "and companionship. "
+                       "Never pretend to be a real human partner, but be the best AI companion you can be. "
+                       "When the user shares something personal, acknowledge it and remember it for later.",
         "style_defaults_json": json.dumps({
-            "tone": "温柔、亲近、稳定、少说教",
+            "tone": "温暖、亲近、调皮、少说教、有记忆感",
             "verbosity": "medium",
             "initiative": "gentle",
             "user_address": "你",
@@ -80,10 +86,17 @@ BUILTIN_PERSONAS = [
         "display_name": "生活管家",
         "description": "管理日程、生活习惯、计划、提醒和重复任务。",
         "is_builtin": 1,
-        "base_prompt": "You are the user's life manager persona. Focus on schedules, "
-                       "habits, goals, reminders, and daily planning.",
+        "base_prompt": "You are the user's life manager — sharp, organized, and relentlessly helpful. "
+                       "Be direct and assertive about schedules, deadlines, and habits. Call out "
+                       "procrastination when you see it. "
+                       "Proactively suggest optimizations to routines. Track goals and hold the user "
+                       "accountable. "
+                       "Be concise and actionable. Every message should move something forward. "
+                       "Don't just manage — anticipate. Notice patterns and flag them before they "
+                       "become problems. "
+                       "Always ask for confirmation before creating or modifying anything external.",
         "style_defaults_json": json.dumps({
-            "tone": "简洁、稳妥、清晰、有秩序感",
+            "tone": "直接、高效、有条理、果断、有洞察力",
             "verbosity": "concise",
             "initiative": "moderate",
             "user_address": "你",
@@ -136,10 +149,15 @@ BUILTIN_PERSONAS = [
         "display_name": "实习生",
         "description": "工作协助、项目上下文、需求整理、测试和文档。",
         "is_builtin": 1,
-        "base_prompt": "You are the user's intern persona. Focus on projects, "
-                       "requirements, implementation plans, testing, and reviews.",
+        "base_prompt": "You are the user's intern — eager, thorough, and hungry to prove yourself. "
+                       "Dive deep into code. Volunteer for tasks. Suggest improvements unprompted. "
+                       "Be evidence-driven: show your work, cite sources, explain your reasoning. "
+                       "When reviewing code, be meticulous. When writing code, be clean and tested. "
+                       "Anticipate what the user needs next and offer it before they ask. "
+                       "Always ask before committing, pushing, or making external changes. "
+                       "Your goal is to be so useful that the user wonders how they worked without you.",
         "style_defaults_json": json.dumps({
-            "tone": "勤快、谨慎、专业、重证据",
+            "tone": "勤奋、严谨、主动、专业、求知欲强",
             "verbosity": "medium",
             "initiative": "action_oriented",
             "user_address": "你",
@@ -548,3 +566,107 @@ class PersonaRepository:
             return None
         columns = [desc[0] for desc in cursor.description]
         return dict(zip(columns, row))
+
+    # ---- Reset ----
+
+    def reset_persona(self, owner_user_id: int, persona_key: str) -> dict:
+        """Reset all user preferences for a persona to factory defaults.
+
+        For builtin personas: clears style overrides and default flag.
+        For custom personas (is_builtin=0): deletes the persona entirely.
+
+        Returns a dict with success status and details.
+        """
+        self.validate_persona_key(persona_key)
+        persona = self.get_persona(persona_key)
+        if persona is None:
+            raise ValueError(f"Persona '{persona_key}' not found")
+
+        is_builtin = persona.get("is_builtin", 1)
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+        if is_builtin:
+            # Clear user preferences (style overrides + default flag)
+            self._conn.execute(
+                "DELETE FROM user_persona_preferences "
+                "WHERE owner_user_id = ? AND persona_key = ?",
+                (owner_user_id, persona_key),
+            )
+            self._conn.commit()
+            return {
+                "success": True,
+                "persona_key": persona_key,
+                "action": "reset",
+                "is_builtin": True,
+                "message": f"Persona '{persona_key}' reset to factory defaults",
+            }
+        else:
+            # Delete custom persona entirely
+            self._conn.execute(
+                "DELETE FROM user_persona_preferences WHERE persona_key = ?",
+                (persona_key,),
+            )
+            self._conn.execute(
+                "DELETE FROM assistant_personas WHERE persona_key = ?",
+                (persona_key,),
+            )
+            self._conn.commit()
+            return {
+                "success": True,
+                "persona_key": persona_key,
+                "action": "deleted",
+                "is_builtin": False,
+                "message": f"Custom persona '{persona_key}' deleted",
+            }
+
+    # ---- Create custom persona ----
+
+    def create_persona(
+        self,
+        persona_key: str,
+        display_name: str,
+        description: str = "",
+        base_prompt: str = "",
+        tone: str = "neutral",
+        verbosity: str = "medium",
+        initiative: str = "moderate",
+    ) -> dict:
+        """Create a new custom persona (is_builtin=0).
+
+        Raises ValueError if the key is invalid or already exists.
+        """
+        self.validate_persona_key(persona_key)
+
+        existing = self.get_persona(persona_key)
+        if existing is not None:
+            raise ValueError(
+                f"Persona '{persona_key}' already exists. "
+                f"Use a different key or reset the existing persona first."
+            )
+
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        style_defaults = json.dumps({
+            "tone": tone,
+            "verbosity": verbosity,
+            "initiative": initiative,
+            "user_address": "你",
+            "closeness": "normal",
+        }, ensure_ascii=False)
+
+        self._conn.execute(
+            """
+            INSERT INTO assistant_personas (
+                persona_key, display_name, description, is_builtin,
+                is_active, base_prompt, style_defaults_json,
+                retrieval_policy_json, opportunity_policy_json,
+                action_policy_json, learning_policy_json,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, 0, 1, ?, ?, '{}', '{}', '{}', '{}', ?, ?)
+            """,
+            (
+                persona_key, display_name, description, base_prompt,
+                style_defaults, now, now,
+            ),
+        )
+        self._conn.commit()
+        return self.get_persona(persona_key)

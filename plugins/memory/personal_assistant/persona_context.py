@@ -59,11 +59,20 @@ class PersonaContextBuilder:
         )
         lines.append(f"Purpose: {profile.description}")
 
+        # CRITICAL: dynamically inject user_address when non-default
+        user_address = profile.style.user_address
+        if user_address and user_address != "你":
+            lines.append("")
+            lines.append(
+                f"CRITICAL: You MUST address the user as \"{user_address}\" "
+                f"in every response. Never use any other form of address."
+            )
+
         lines.append("Style:")
         lines.append(f"- Tone: {profile.style.tone}")
         lines.append(f"- Verbosity: {profile.style.verbosity}")
         lines.append(f"- Initiative: {profile.style.initiative}")
-        lines.append(f"- Address the user as: {profile.style.user_address}")
+        lines.append(f"- Address the user as: {user_address}")
 
         lines.append("Boundaries:")
         for boundary in profile.safety_boundaries:

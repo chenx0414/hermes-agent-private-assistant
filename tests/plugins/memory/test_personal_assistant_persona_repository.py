@@ -304,3 +304,86 @@ class TestPersonaRepository:
         """get_persona_preferences should return None when no row exists."""
         pref = repo.get_persona_preferences(owner_user_id, "ai_companion")
         assert pref is None
+
+    # ---- Reset ----
+
+    def test_reset_builtin_persona_clears_preferences(self, repo, owner_user_id):
+        """Reset builtin persona should clear all user preferences."""
+        repo.seed_builtin_personas()
+        repo.set_default_persona(owner_user_id, "ai_companion")
+        repo.update_style_overrides(owner_user_id, "ai_companion", {"user_address": "小马"})
+
+        result = repo.reset_persona(owner_user_id, "ai_companion")
+        assert result["success"] is True
+        assert result["action"] == "reset"
+        assert result["is_builtin"] is True
+
+        pref = repo.get_persona_preferences(owner_user_id, "ai_companion")
+        assert pref is None
+
+    def test_reset_custom_persona_deletes_it(self, repo, owner_user_id):
+        """Reset custom persona should delete it entirely."""
+        repo.create_persona(
+            persona_key="test_custom",
+            display_name="Test Custom",
+            description="A test custom persona",
+        )
+
+        result = repo.reset_persona(owner_user_id, "test_custom")
+        assert result["success"] is True
+        assert result["action"] == "deleted"
+        assert result["is_builtin"] is False
+
+        persona = repo.get_persona("test_custom")
+        assert persona is None
+
+    def test_reset_nonexistent_persona_raises(self, repo, owner_user_id):
+        """Reset nonexistent persona should raise ValueError."""
+        with pytest.raises(ValueError, match="not found"):
+            repo.reset_persona(owner_user_id, "nonexistent")
+
+    # ---- Create ----
+
+    def test_create_custom_persona(self, repo):
+        """create_persona should insert a non-builtin persona."""
+        result = repo.create_persona(
+            persona_key="my_custom",
+            display_name="My Custom",
+            description="A custom persona for testing",
+            base_prompt="You are a custom test persona.",
+            tone="friendly",
+            verbosity="verbose",
+            initiative="action_oriented",
+        )
+        assert result["persona_key"] == "my_custom"
+        assert result["display_name"] == "My Custom"
+        assert result["is_builtin"] == 0
+        assert result["is_active"] == 1
+
+        persona = repo.get_persona("my_custom")
+        assert persona is not None
+        assert persona["base_prompt"] == "You are a custom test persona."
+
+    def test_create_duplicate_persona_raises(self, repo):
+        """create_persona with existing key should raise ValueError."""
+        repo.create_persona(
+            persona_key="my_custom",
+            display_name="My Custom",
+        )
+        with pytest.raises(ValueError, match="already exists"):
+            repo.create_persona(
+                persona_key="my_custom",
+                display_name="My Custom Again",
+            )
+
+    def test_create_custom_persona_default_style(self, repo):
+        """create_persona with default style values should work."""
+        result = repo.create_persona(
+            persona_key="minimal",
+            display_name="Minimal",
+        )
+        persona = repo.get_persona("minimal")
+        style = json.loads(persona["style_defaults_json"])
+        assert style["tone"] == "neutral"
+        assert style["verbosity"] == "medium"
+        assert style["user_address"] == "你"

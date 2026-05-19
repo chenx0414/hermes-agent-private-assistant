@@ -67,8 +67,8 @@ You have an active memory store containing {fact_count} fact(s) about the user.
 
 ## About This Memory
 
-This is a bilingual personal memory system that stores facts about the user in both
-English and Chinese. When retrieving memories, prefer the language the user is using.
+This memory system stores facts about the user across sessions.
+When retrieving memories, prefer the language the user is currently using.
 
 ## Retrieved Memories
 
@@ -88,7 +88,7 @@ _SYSTEM_PROMPT_ZH = """# 个人助理记忆
 
 ## 关于此记忆
 
-这是一个双语个人记忆系统，以中英文存储关于用户的事实。检索记忆时，优先使用用户正在使用的语言。
+此记忆系统跨会话存储用户事实。检索记忆时，优先使用用户当前使用的语言。
 
 ## 已检索的记忆
 

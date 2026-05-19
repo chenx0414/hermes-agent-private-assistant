@@ -1700,6 +1700,7 @@ class PersonalAssistantProvider(MemoryProvider):
                                 "opportunity_action_cancel",
                                 "persona_list", "persona_get", "persona_set",
                                 "persona_update_style", "persona_preview",
+                                "persona_reset", "persona_create", "persona_delete",
                             ],
                             "description": get_tool_description(f"action_{{action}}", self._locale)
                             if False
@@ -1911,6 +1912,12 @@ class PersonalAssistantProvider(MemoryProvider):
             return self._action_persona_set(args)
         elif action == "persona_update_style":
             return self._action_persona_update_style(args)
+        elif action == "persona_reset":
+            return self._action_persona_reset(args)
+        elif action == "persona_create":
+            return self._action_persona_create(args)
+        elif action == "persona_delete":
+            return self._action_persona_delete(args)
         elif action == "persona_preview":
             return self._action_persona_preview(args)
         elif action == "persona_status":
@@ -3966,6 +3973,104 @@ class PersonalAssistantProvider(MemoryProvider):
             }, ensure_ascii=False, default=str)
         except Exception as e:
             logger.error("Error in persona_update_style: %s", e)
+            return json.dumps({"success": False, "error": str(e)})
+
+    def _action_persona_reset(self, args: dict[str, Any]) -> str:
+        """Handle persona_reset action - restore factory defaults."""
+        if self._persona_repo is None:
+            return json.dumps({"success": False, "error": "persona_not_available"})
+        try:
+            persona_key = args.get("persona_key")
+            if not persona_key:
+                return json.dumps({"success": False, "error": "persona_key required"})
+
+            if not self._check_persona_exists(persona_key):
+                return json.dumps({
+                    "success": False,
+                    "error": "persona_not_found",
+                    "message": f"Persona '{persona_key}' does not exist",
+                })
+
+            owner_id = self._get_default_user_id()
+            result = self._persona_repo.reset_persona(owner_id, persona_key)
+            return json.dumps(result, ensure_ascii=False, default=str)
+        except ValueError as e:
+            return json.dumps({"success": False, "error": str(e)})
+        except Exception as e:
+            logger.error("Error in persona_reset: %s", e)
+            return json.dumps({"success": False, "error": str(e)})
+
+    def _action_persona_create(self, args: dict[str, Any]) -> str:
+        """Handle persona_create action - create custom persona."""
+        if self._persona_repo is None:
+            return json.dumps({"success": False, "error": "persona_not_available"})
+        try:
+            persona_key = args.get("persona_key")
+            display_name = args.get("display_name")
+            description = args.get("description", "")
+            base_prompt = args.get("base_prompt", "")
+            tone = args.get("tone", "neutral")
+            verbosity = args.get("verbosity", "medium")
+            initiative = args.get("initiative", "moderate")
+
+            if not persona_key or not display_name:
+                return json.dumps({
+                    "success": False,
+                    "error": "persona_key and display_name required",
+                })
+
+            result = self._persona_repo.create_persona(
+                persona_key=persona_key,
+                display_name=display_name,
+                description=description,
+                base_prompt=base_prompt,
+                tone=tone,
+                verbosity=verbosity,
+                initiative=initiative,
+            )
+            return json.dumps({
+                "success": True,
+                "persona_key": persona_key,
+                "display_name": display_name,
+                "is_builtin": False,
+                "message": f"Custom persona '{persona_key}' created",
+            }, ensure_ascii=False, default=str)
+        except ValueError as e:
+            return json.dumps({"success": False, "error": str(e)})
+        except Exception as e:
+            logger.error("Error in persona_create: %s", e)
+            return json.dumps({"success": False, "error": str(e)})
+
+    def _action_persona_delete(self, args: dict[str, Any]) -> str:
+        """Handle persona_delete action - delete custom persona."""
+        if self._persona_repo is None:
+            return json.dumps({"success": False, "error": "persona_not_available"})
+        try:
+            persona_key = args.get("persona_key")
+            if not persona_key:
+                return json.dumps({"success": False, "error": "persona_key required"})
+
+            persona = self._persona_repo.get_persona(persona_key)
+            if persona is None:
+                return json.dumps({
+                    "success": False,
+                    "error": "persona_not_found",
+                })
+
+            if persona.get("is_builtin", 1):
+                return json.dumps({
+                    "success": False,
+                    "error": "cannot_delete_builtin",
+                    "message": "Builtin personas cannot be deleted. Use persona_reset to restore defaults.",
+                })
+
+            owner_id = self._get_default_user_id()
+            result = self._persona_repo.reset_persona(owner_id, persona_key)
+            return json.dumps(result, ensure_ascii=False, default=str)
+        except ValueError as e:
+            return json.dumps({"success": False, "error": str(e)})
+        except Exception as e:
+            logger.error("Error in persona_delete: %s", e)
             return json.dumps({"success": False, "error": str(e)})
 
     def _action_persona_preview(self, args: dict[str, Any]) -> str:

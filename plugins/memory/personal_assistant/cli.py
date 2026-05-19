@@ -191,6 +191,27 @@ def register_cli(subparsers) -> None:
     persona_preview.add_argument("--limit", type=int, default=8, help="Max baseline memories")
     persona_preview.add_argument("--locale", "-l", default="en", help="Language (en/zh)")
 
+    # hermes personal_assistant persona reset <key>
+    persona_reset = persona_subparsers.add_parser("reset", help="Reset persona to factory defaults")
+    persona_reset.add_argument("persona_key", help="Persona key to reset")
+    persona_reset.add_argument("--locale", "-l", default="en", help="Language (en/zh)")
+
+    # hermes personal_assistant persona create
+    persona_create = persona_subparsers.add_parser("create", help="Create a custom persona")
+    persona_create.add_argument("--key", "-k", required=True, help="Persona key (lowercase + digits/underscore)")
+    persona_create.add_argument("--name", "-n", required=True, help="Display name")
+    persona_create.add_argument("--description", "-d", default="", help="Persona description")
+    persona_create.add_argument("--base-prompt", "-p", default="", help="Base system prompt for the persona")
+    persona_create.add_argument("--tone", default="neutral", help="Tone setting")
+    persona_create.add_argument("--verbosity", choices=["concise", "medium", "verbose"], default="medium", help="Verbosity level")
+    persona_create.add_argument("--initiative", choices=["gentle", "moderate", "action_oriented"], default="moderate", help="Initiative level")
+    persona_create.add_argument("--locale", "-l", default="en", help="Language (en/zh)")
+
+    # hermes personal_assistant persona delete <key>
+    persona_delete = persona_subparsers.add_parser("delete", help="Delete a custom persona")
+    persona_delete.add_argument("persona_key", help="Persona key to delete")
+    persona_delete.add_argument("--locale", "-l", default="en", help="Language (en/zh)")
+
     # hermes personal_assistant train
     train_sub = sub.add_parser("train", help="Batch memory training")
     train_subparsers = train_sub.add_subparsers(dest="train_command", help="Train commands")
@@ -609,8 +630,29 @@ def _handle_persona(provider, args) -> None:
             "persona_key": getattr(args, "persona_key", ""),
             "limit": getattr(args, "limit", 8),
         })
+    elif persona_cmd == "reset":
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_reset",
+            "persona_key": getattr(args, "persona_key", ""),
+        })
+    elif persona_cmd == "create":
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_create",
+            "persona_key": getattr(args, "key", ""),
+            "display_name": getattr(args, "name", ""),
+            "description": getattr(args, "description", ""),
+            "base_prompt": getattr(args, "base_prompt", ""),
+            "tone": getattr(args, "tone", "neutral"),
+            "verbosity": getattr(args, "verbosity", "medium"),
+            "initiative": getattr(args, "initiative", "moderate"),
+        })
+    elif persona_cmd == "delete":
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_delete",
+            "persona_key": getattr(args, "persona_key", ""),
+        })
     else:
-        print("Usage: hermes personal_assistant persona [list|get|set|style|preview]")
+        print("Usage: hermes personal_assistant persona [list|get|set|style|preview|reset|create|delete]")
         print("Run 'hermes personal_assistant persona list --help' for more options")
         return
 

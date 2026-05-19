@@ -152,7 +152,26 @@ class TrainApplier:
         return cur.lastrowid
 
     def _create_version(self, stream_id: int, cand: MemoryCandidate, person_id: int, now: str) -> dict:
-        content = json.dumps(cand.content_json, ensure_ascii=False)
+        # Build value_json compatible with search_index.py extract_content_text
+        if isinstance(cand.content_json, dict):
+            value_dict = cand.content_json
+        else:
+            value_dict = {"content": str(cand.content_json)}
+
+        # Build searchable summary from content
+        content_raw = value_dict.get("content", "")
+        if isinstance(content_raw, dict):
+            summary_text = content_raw.get("zh") or content_raw.get("en", "")
+        elif isinstance(content_raw, str):
+            summary_text = content_raw
+        else:
+            summary_text = ""
+
+        # Fallback to evidence_text if summary is empty
+        if not summary_text and cand.evidence_text:
+            summary_text = cand.evidence_text[:200]
+
+        content = json.dumps(value_dict, ensure_ascii=False)
 
         cur = self.conn.execute(
             "SELECT COALESCE(MAX(version_no), 0) + 1 FROM memory_versions WHERE stream_id = ?",
@@ -171,12 +190,10 @@ class TrainApplier:
         valid_to = None
         if cand.temporal_status in ("historical", "stale_candidate", "superseded"):
             valid_to = cand.valid_to or cand.occurred_at or valid_from
-        elif cand.temporal_status == "one_time_event":
-            valid_to = cand.occurred_at or valid_from
 
         cur = self.conn.execute(
             "INSERT INTO memory_versions (stream_id, version_no, summary, value_json, valid_from, valid_to, observed_at, operation) VALUES (?, ?, ?, ?, ?, ?, ?, 'note')",
-            (stream_id, version_no, cand.evidence_text[:200], content, valid_from, valid_to, now),
+            (stream_id, version_no, summary_text, content, valid_from, valid_to, now),
         )
         self.conn.commit()
         return {"id": cur.lastrowid}

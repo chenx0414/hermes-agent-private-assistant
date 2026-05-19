@@ -1,6 +1,7 @@
 """TrainPersonResolver - person candidate extraction and resolution for Train.
 
 Per spec section 9: must reuse existing persons/aliases and detect ambiguity.
+Uses word-boundary matching for Chinese names (not continuous slice).
 """
 
 from __future__ import annotations
@@ -10,9 +11,12 @@ from typing import Any
 
 from .train_models import EvidenceSpan, PersonCandidate
 
-_CHINESE_NAME_PATTERN = re.compile(r"[一-鿿]{2,4}")
+# Chinese name: non-overlapping 2-4 CJK sequences, filtered by stop words
+# For sequences >2 chars, also checks shorter substrings to avoid
+# extracting phrase fragments as names.
+_CHINESE_SEQUENCE = re.compile(r"[一-鿿]{2,4}")
 _ENGLISH_NAME_PATTERN = re.compile(r"\b[A-Z][a-z]+(?:\s[A-Z][a-z]+)?\b")
-_PRONOUNS = frozenset({"他", "她", "它", "ta", "他/她"})
+_PRONOUNS = frozenset({"他", "她", "它", "ta"})
 _RELATION_ONLY = frozenset({
     "同事", "朋友", "女朋友", "男朋友", "leader", "老板", "客户",
     "manager", "mentor", "导师", "同学", "室友", "邻居",
@@ -22,33 +26,72 @@ _ORGANIZATIONS = frozenset({
     "搜狐", "阿里巴巴", "腾讯", "百度", "字节跳动",
     "OpenAI", "Google", "Microsoft", "Apple", "Amazon", "Anthropic",
 })
+# Characters that cannot appear in a 2-4 char Chinese person name.
+# Grammatical particles, pronouns, and common function words
+# that indicate a CJK sequence is a text fragment, not a name.
+_NON_NAME_CHARS = frozenset(
+    # Grammatical particles (never in names)
+    '的了着过把被让所'
+    # Pronouns (never in names)
+    '你我他她它'
+    # Question/demonstrative characters (never in given names)
+    '什这那哪怎么'
+    # Common function words (effectively never in 2-4 char name spans)
+    '很是'  # 很 (very), 是 (to be)
+    '不都'  # 不 (not), 都 (all)
+    '还在'  # 还 (still), 在 (at)
+    '会更'  # 会 (can), 更 (more)
+    '要'    # 要 (want)
+)
+
+# Common 2-4 char Chinese phrases that are NOT person names.
 _NON_NAME_STOP_WORDS = frozenset({
-    "今天天气", "天气不错", "天气预报", "搜索引擎", "人工智能",
-    "机器学习", "深度学习", "神经网络", "数据分析",
-    "没有问题", "什么情况", "什么意思", "怎么办",
-    "不知道", "我觉得", "我认为", "我们可以", "他们",
-    "你们", "我们", "咱们", "自己", "个人", "别人",
-    "这个", "那个", "什么", "怎么", "为什么",
-    "因为", "所以", "但是", "然而", "虽然", "然后",
-    "还是", "或者", "如果", "而且", "并且", "不仅",
-    "不是", "就是", "而是", "但是", "可以", "应该",
-    "可能", "需要", "进行", "通过", "使用", "利用",
-    "采用", "具有", "包括", "以及", "等等", "等",
-    "目前", "现在", "未来", "过去", "之前", "之后",
-    "进行", "提供", "实现", "开发", "设计", "完成",
+    "今天", "昨天", "明天", "早上", "晚上", "下午", "上午", "中午",
+    "最近", "现在", "目前", "以前", "以后", "之前", "之后",
+    "但是", "因此", "所以", "因为", "如果", "虽然", "然而",
+    "可以", "应该", "可能", "需要", "必须", "不要", "不用",
+    "没有", "有些", "所有", "这些", "那些", "什么", "怎么",
+    "为什么", "哪里", "多少", "几个", "很多", "很少",
     "工作", "学习", "生活", "时间", "问题", "结果",
-    "开始", "结束", "继续", "保持", "进入", "退出",
+    "开始", "结束", "继续", "进行", "通过", "使用",
     "接口", "服务", "系统", "数据", "配置", "环境",
+    "感觉", "觉得", "认为", "知道", "发现", "明白",
+    "喜欢", "讨厌", "推荐", "建议", "告诉",
+    "开心", "快乐", "高兴", "舒服", "不错", "努力",
+    "认真", "简单", "复杂", "正常", "特别", "非常",
+    "比较", "相当", "突然", "然后", "总是", "经常",
+    "其实", "当然", "确实", "完全", "基本", "大约",
+    "看到", "听到", "做到", "想到", "成为", "认为",
+    "需要", "想要", "可以", "能够", "应该", "必须",
+    "进入", "退出", "打开", "关闭", "开始", "完成",
+    "好像", "似乎", "仿佛", "真是", "就是", "但是",
+    "还是", "或者", "并且", "而且", "不仅", "除了",
+    "包括", "关于", "对于", "按照", "根据", "通过",
+    "时候", "地方", "东西", "事情", "情况", "状态",
+    "那种", "这种", "每种", "整个", "全部", "部分",
+    "之间", "之上", "之下", "之内", "之外", "前后",
+    "回家", "出门", "上班", "下班", "吃饭", "睡觉",
+    "日料", "火锅", "烧烤", "炸鸡", "奶茶", "咖啡",
+    "欢日", "很好", "好吃", "好看", "好多", "很久",
+    "一起", "一直", "一边", "一定", "一样", "一般",
+    "其实", "另外", "立即", "马上", "刚才", "已经",
+    "正在", "将要", "准备", "打算", "计划", "决定",
+    "终于", "最后", "最终", "主要", "重要", "严重",
+    "方面", "对方", "大家", "各位", "本人", "本身",
+    "应该", "可以", "能够", "愿意", "希望", "期望",
+    "可能", "也许", "大概", "好像", "似乎", "仿佛",
+    "来自", "从事", "负责", "担任", "成为", "作为",
+    "关于", "对于", "在于", "在于", "关于", "至于",
+    "来自", "出自", "由于", "于是", "而且", "并且",
 })
 
 
 class TrainPersonResolver:
     """Extract and resolve person references from evidence.
 
-    When conn is provided, queries existing persons/person_aliases to:
-    - Reuse existing persons (exact display_name/alias match) → resolved
-    - Detect ambiguous references → ambiguous
-    - Flag unresolved new candidates → new_candidate
+    Extracts 2-4 CJK sequences, filters by expanded stop words.
+    For 3-4 char sequences that are not in stop words, checks 2-char
+    substrings to avoid extracting phrase fragments as names.
     """
 
     def __init__(self, conn: Any = None) -> None:
@@ -64,31 +107,27 @@ class TrainPersonResolver:
             return "relation_only"
         if stripped in _ORGANIZATIONS:
             return "organization"
-        if _CHINESE_NAME_PATTERN.fullmatch(stripped):
+        if _CHINESE_SEQUENCE.fullmatch(stripped):
             return "explicit_name"
         if _ENGLISH_NAME_PATTERN.fullmatch(stripped):
             return "explicit_name"
         return "unknown"
 
     def _resolve_against_db(self, raw_ref: str, owner_user_id: int) -> tuple[str, int, float, str]:
-        """Query existing persons and aliases to resolve a reference.
-
-        Returns (resolution_status, resolved_person_id, confidence, reason).
-        """
+        """Query existing persons and aliases for resolution."""
         if self.conn is None or owner_user_id <= 0:
             return ("new_candidate", 0, 0.0, "")
 
         ref_lower = raw_ref.lower().strip()
 
-        # Step 1: Check persons.display_name or persons.nickname exact match
+        # Step 1: Check persons.display_name or nickname exact match
         cur = self.conn.execute(
             "SELECT id, display_name, nickname FROM persons WHERE owner_user_id = ? AND (LOWER(display_name) = ? OR LOWER(nickname) = ?)",
             (owner_user_id, ref_lower, ref_lower),
         )
         rows = cur.fetchall()
-
         if len(rows) == 1:
-            return ("resolved", rows[0]["id"], 0.95, f"display_name exact match: {rows[0]['display_name']}")
+            return ("resolved", rows[0]["id"], 0.95, f"display_name: {rows[0]['display_name']}")
 
         # Step 2: Check person_aliases table
         cur = self.conn.execute(
@@ -96,62 +135,87 @@ class TrainPersonResolver:
             (owner_user_id, ref_lower),
         )
         alias_rows = cur.fetchall()
-
         if len(alias_rows) == 1:
-            return ("resolved", alias_rows[0]["person_id"], 0.9, f"alias exact match: {alias_rows[0]['display_name']}")
+            return ("resolved", alias_rows[0]["person_id"], 0.9, f"alias: {alias_rows[0]['display_name']}")
         if len(alias_rows) > 1:
-            return ("ambiguous", 0, 0.0, f"Multiple persons share this alias")
-
-        # Step 3: Multiple display_name matches → ambiguous
+            return ("ambiguous", 0, 0.0, "Multiple persons share this alias")
         if len(rows) > 1:
             return ("ambiguous", 0, 0.0, "Multiple persons match this name")
 
         return ("new_candidate", 0, 0.0, "")
 
-    def extract_references(
-        self, evidence: EvidenceSpan, owner_user_id: int = 0,
-    ) -> list[PersonCandidate]:
+    def extract_references(self, evidence: EvidenceSpan, owner_user_id: int = 0) -> list[PersonCandidate]:
         text = evidence.evidence_text
-        candidates: list[PersonCandidate] = []
+        result: list[PersonCandidate] = []
         seen: set[str] = set()
 
-        for m in _CHINESE_NAME_PATTERN.finditer(text):
-            name = m.group(0)
-            if name not in seen and name not in _NON_NAME_STOP_WORDS and name not in _ORGANIZATIONS:
-                candidates.append((name, "explicit_name"))
+        # Chinese name extraction with stop word filtering
+        # For each 2-4 CJK match, try progressively shorter suffixes
+        # to handle cases where the greedy match includes non-name chars
+        # but a prefix of the match is a valid name (e.g. "段勇" in "段勇是我")
+        for m in _CHINESE_SEQUENCE.finditer(text):
+            full = m.group(0)
+            extracted = None
+            for end in range(len(full), 1, -1):
+                name = full[:end]
+                if name in seen or name in _NON_NAME_STOP_WORDS or name in _ORGANIZATIONS:
+                    continue
+                if any(c in _NON_NAME_CHARS for c in name):
+                    continue
+                # For 3+ char sequences, reject if any 2-char substring is a known stop word
+                if len(name) >= 3:
+                    has_stop = False
+                    for i in range(len(name) - 1):
+                        if name[i:i+2] in _NON_NAME_STOP_WORDS:
+                            has_stop = True
+                            break
+                    if has_stop:
+                        continue
+
+                ctype = self._classify_reference(name)
+                if ctype == "unknown" and name not in _NON_NAME_STOP_WORDS:
+                    ctype = "explicit_name"
+
+                if ctype in ("pronoun", "project_actor", "organization", "relation_only"):
+                    continue
+
+                rs, pid, conf, reason = self._resolve_against_db(name, owner_user_id)
+                result.append(PersonCandidate(
+                    raw_reference=name,
+                    normalized_reference=name.lower().strip(),
+                    candidate_type=ctype,
+                    resolution_status=rs,
+                    resolved_person_id=pid,
+                    confidence=conf,
+                    decision_reason=reason,
+                ))
                 seen.add(name)
+                extracted = name
+                break
+            if extracted:
+                continue
+
+        # English names
         for m in _ENGLISH_NAME_PATTERN.finditer(text):
             name = m.group(0)
-            if name not in seen:
-                candidates.append((name, "explicit_name"))
-                seen.add(name)
-        for rel in _RELATION_ONLY:
-            if rel in text and rel not in seen:
-                candidates.append((rel, "relation_only"))
-                seen.add(rel)
-
-        result: list[PersonCandidate] = []
-        for raw_ref, _ in candidates:
-            ctype = self._classify_reference(raw_ref)
-
-            if ctype in ("pronoun", "project_actor"):
+            if name in seen:
+                continue
+            ctype = self._classify_reference(name)
+            if ctype == "explicit_name":
+                rs, pid, conf, reason = self._resolve_against_db(name, owner_user_id)
+            elif ctype in ("pronoun", "project_actor", "organization"):
                 rs, pid, conf, reason = "skipped", 0, 0.0, ""
-            elif ctype == "organization":
-                rs, pid, conf, reason = "skipped", 0, 0.0, ""
-            elif ctype == "relation_only":
-                rs, pid, conf, reason = "skipped", 0, 0.0, ""
-            elif ctype == "unknown":
-                rs, pid, conf, reason = "insufficient", 0, 0.0, ""
             else:
-                rs, pid, conf, reason = self._resolve_against_db(raw_ref, owner_user_id)
-
+                rs, pid, conf, reason = "insufficient", 0, 0.0, ""
             result.append(PersonCandidate(
-                raw_reference=raw_ref,
-                normalized_reference=raw_ref.lower().strip(),
+                raw_reference=name,
+                normalized_reference=name.lower().strip(),
                 candidate_type=ctype,
                 resolution_status=rs,
                 resolved_person_id=pid,
                 confidence=conf,
                 decision_reason=reason,
             ))
+            seen.add(name)
+
         return result

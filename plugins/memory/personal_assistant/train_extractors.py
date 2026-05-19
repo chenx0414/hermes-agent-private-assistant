@@ -11,7 +11,7 @@ _HABIT = re.compile(r"每天|经常|习惯|总是|平常|一直|坚持")
 _PREFERENCE = re.compile(r"喜欢|爱[好吃]|想吃|想喝|推荐|最[喜好]")
 _EMO_POS = re.compile(r"开心|高兴|快乐|兴奋|满足|幸福|欣慰|轻松|愉快")
 _EMO_NEG = re.compile(r"难过|伤心|烦躁|烦|焦虑|压力|累|疲惫|生气|愤怒|沮丧|郁闷")
-_RELATION = re.compile(r"女朋友|男朋友|朋友|同事|同学|室友|家人|父母|老婆|老公|妻子|丈夫|孩子")
+_RELATION = re.compile(r"女朋友|男朋友|朋友|同事|同学|室友|家人|父母|老婆|老公|妻子|丈夫|孩子|leader|老板|客户|manager|mentor|导师")
 
 
 class DiaryPersonalExtractor:

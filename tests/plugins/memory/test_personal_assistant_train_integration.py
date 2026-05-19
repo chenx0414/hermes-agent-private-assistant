@@ -236,4 +236,4 @@ class TestTrainIntegration:
             "locale": "zh",
         }))
         facts = search_result.get("facts", [])
-        assert len(facts) >= 0, f"Search should be available after apply"
+        assert len(facts) >= 1, f"Expected >=1 search fact for 火锅, got {len(facts)}"

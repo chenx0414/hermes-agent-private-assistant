@@ -186,18 +186,72 @@ def action_train_apply(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
     from .train_models import MemoryCandidate
     from .train_applier import TrainApplier
 
+    # Step 1: Resolve person candidates - create person records for new_candidate
+    person_cand_rows = provider._train_person_candidate_repo.list_by_run(run_id)
+    name_to_person_id: dict[str, int] = {}
+    for pc in person_cand_rows:
+        raw_ref = pc["raw_reference"]
+        if pc["resolution_status"] == "new_candidate":
+            cur = provider._conn.execute(
+                "INSERT INTO persons (owner_user_id, display_name) VALUES (?, ?)",
+                (owner_id, raw_ref),
+            )
+            provider._conn.commit()
+            new_pid = cur.lastrowid
+            name_to_person_id[raw_ref] = new_pid
+            provider._train_person_candidate_repo.update_resolution(
+                pc["id"], "resolved", new_pid, 0.95,
+                "Auto-created person record during apply",
+            )
+        elif pc.get("resolved_person_id", 0) or 0 > 0:
+            name_to_person_id[raw_ref] = pc["resolved_person_id"]
+
+    # Step 2: Load and prepare memory candidates
+    _SKIP_ACTIONS = frozenset({
+        "skip_duplicate", "skip_low_confidence", "reject_sensitive", "reject_thinking",
+    })
+
     cand_rows = provider._train_memory_candidate_repo.list_by_run(run_id)
     candidates = []
     for row in cand_rows:
+        write_action = row.get("write_action", "create_stream")
+        if write_action in _SKIP_ACTIONS or write_action == "needs_review":
+            continue
+
         content = json.loads(row["content_json"]) if isinstance(row["content_json"], str) else row["content_json"]
+        subject_person_id = row.get("subject_person_id", 0) or 0
+        related_person_id = row.get("related_person_id", 0) or 0
+
+        # Try to link person references from person resolution
+        if name_to_person_id and (subject_person_id == 0 or related_person_id == 0):
+            content_text = ""
+            if isinstance(content, dict):
+                content_text = content.get("zh", content.get("en", ""))
+            if content_text:
+                for ref_name, pid in name_to_person_id.items():
+                    if ref_name in content_text:
+                        if row.get("category_code") == "relationship" and related_person_id == 0:
+                            related_person_id = pid
+                        elif subject_person_id == 0:
+                            subject_person_id = pid
+                        break
+
+        # Load evidence text from linked evidence record
+        evidence_text = ""
+        ev_id = row.get("evidence_id", 0) or 0
+        if ev_id > 0:
+            ev = provider._train_evidence_repo.get_by_id(ev_id)
+            if ev:
+                evidence_text = ev.get("evidence_text", "") or ""
+
         candidates.append(MemoryCandidate(
             category_code=row["category_code"],
             content_json=content,
-            write_action=row["write_action"],
-            evidence_text=row.get("decision_reason", "") or "",
+            write_action=write_action,
+            evidence_text=evidence_text,
             source_uri="",
-            subject_person_id=row.get("subject_person_id", 0) or 0,
-            related_person_id=row.get("related_person_id", 0) or 0,
+            subject_person_id=subject_person_id,
+            related_person_id=related_person_id,
             memory_subject_id=row.get("memory_subject_id", 0) or 0,
             subject_kind=row.get("subject_kind", "") or "",
             subject_key=row.get("subject_key", "") or "",
@@ -208,6 +262,14 @@ def action_train_apply(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
         ))
 
     result = TrainApplier(provider._conn).apply_safe(run_id, candidates, owner_id)
+
+    # Step 3: Rebuild FTS search index
+    if provider._search_index_available and provider._search_index is not None:
+        try:
+            provider._search_index.rebuild_all(owner_id)
+        except Exception as e:
+            result.setdefault("warnings", []).append(f"FTS rebuild failed: {e}")
+
     return {
         "success": result.get("success", False),
         "run_id": run_id,
@@ -224,8 +286,18 @@ def action_train_rollback(provider: Any, args: dict[str, Any]) -> dict[str, Any]
     if not run:
         return {"success": False, "error": f"Run not found: {run_id}"}
 
+    owner_id = run["owner_user_id"]
+
     from .train_applier import TrainApplier
     result = TrainApplier(provider._conn).rollback_run(run_id)
+
+    # Rebuild FTS after rollback
+    if provider._search_index_available and provider._search_index is not None:
+        try:
+            provider._search_index.rebuild_all(owner_id)
+        except Exception as e:
+            result.setdefault("warnings", []).append(f"FTS rebuild failed: {e}")
+
     return {
         "success": result.get("success", False),
         "run_id": run_id,

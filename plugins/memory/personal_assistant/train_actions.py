@@ -35,6 +35,7 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
     since = args.get("since", "")
     until = args.get("until", "")
     project_key = args.get("project_key", "")
+    use_llm = args.get("use_llm", False)
 
     if not path:
         return {"success": False, "error": "path is required"}
@@ -314,6 +315,38 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
                         files_changed_json=json.dumps(list(commit.files_changed)),
                         stats_json=json.dumps(dict(commit.stats)),
                     )
+
+    # Optional LLM-powered extraction
+    if use_llm and hasattr(provider, '_llm_extractor') and provider._llm_extractor is not None:
+        try:
+            llm_extractor = provider._llm_extractor
+            if llm_extractor.is_available():
+                from .train_models import MemoryCandidate
+                llm_count = 0
+                for ev in all_evidence[:20]:  # limit LLM calls
+                    if ev.evidence_text and len(ev.evidence_text.strip()) > 20:
+                        llm_facts = llm_extractor.extract_facts(
+                            ev.evidence_text, locale="zh", max_facts=3,
+                        )
+                        for lf in llm_facts:
+                            candidate_id = _next_candidate_id(provider, run_id)
+                            all_candidates.append(MemoryCandidate(
+                                candidate_id=candidate_id,
+                                run_id=run_id,
+                                fact_type="llm_extracted",
+                                category_code=lf.get("category_code", "personal_basic"),
+                                content_zh=lf.get("content_zh", ""),
+                                content_en=lf.get("content_en", ""),
+                                confidence=lf.get("confidence", 0.5),
+                                evidence_text=lf.get("evidence_text", ev.evidence_text),
+                                decision_status="needs_review",
+                            ))
+                            llm_count += 1
+                if llm_count > 0:
+                    logger = __import__('logging').getLogger(__name__)
+                    logger.info("LLM extracted %d additional candidates", llm_count)
+        except Exception:
+            pass
 
     # Planning
     plan = TrainPlanner().plan(all_candidates)

@@ -227,6 +227,7 @@ def register_cli(subparsers) -> None:
     train_scan.add_argument("--max-bytes", type=int, default=0, help="Max bytes per file")
     train_scan.add_argument("--include", action="append", default=[], help="Glob patterns to include")
     train_scan.add_argument("--exclude", action="append", default=[], help="Glob patterns to exclude")
+    train_scan.add_argument("--use-llm", action="store_true", help="Use LLM for semantic extraction")
     train_scan.add_argument("--dry-run", action="store_true", default=True, help="Dry run (default)")
     train_scan.add_argument("--apply", action="store_true", help="Apply safe candidates after scan")
     train_scan.add_argument("--locale", "-l", default="en", help="Language")
@@ -677,6 +678,7 @@ def _handle_train(provider, args) -> None:
             "since": getattr(args, "since", ""),
             "until": getattr(args, "until", ""),
             "max_files": getattr(args, "max_files", 0),
+            "use_llm": getattr(args, "use_llm", False),
         })
     elif train_cmd == "report":
         result = provider.handle_tool_call("memory", {

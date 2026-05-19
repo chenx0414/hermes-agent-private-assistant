@@ -136,3 +136,31 @@ Action: ask how 小陈 is related to the user before saving.
 User: "请帮我写个脚本。"
 
 Action: treat as a normal task. Do not write personal memory and do not force private-memory injection.
+
+## Persona System
+
+The personal_assistant provider has three built-in personas that change memory focus and response style:
+
+| Persona | Focus | Best For |
+|---------|-------|----------|
+| `life_manager` | schedule, habits, tasks, health | Planning, reminders, daily organization |
+| `intern` | projects, tools, workflows, conventions | Work, code, technical questions |
+| `ai_companion` | emotions, relationships, preferences, life | Casual chat, emotional support, personal topics |
+
+**CLI commands** (available in Hermes interactive session):
+
+```
+/persona status              # Show current persona and memory focus
+/persona list                # List available personas
+/persona get intern          # Show persona details
+/persona set intern          # Set default persona (next session)
+/persona set intern --next   # Set for next session only
+/persona set intern --session # Set for current session
+/persona set intern --now    # (not supported in MVP)
+/persona style ai_companion --tone 温柔 --user-address 阿策
+/persona preview intern      # Preview prompt and baseline memories
+```
+
+Persona changes are cache-aware: `--now` is rejected to avoid breaking the prompt cache. Settings apply from the next session by default.
+
+When a persona is active, memory injection prioritizes categories matching the persona's focus. For example, under `intern`, a question about "how to run tests" will retrieve project and tool memories before personal ones.

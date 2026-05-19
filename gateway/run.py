@@ -4161,6 +4161,9 @@ class GatewayRunner:
         if canonical == "personality":
             return await self._handle_personality_command(event)
 
+        if canonical == "persona":
+            return await self._handle_persona_command(event)
+
         if canonical == "retry":
             return await self._handle_retry_command(event)
         
@@ -6502,8 +6505,48 @@ class GatewayRunner:
             return f"🎭 Personality set to **{args}**\n_(takes effect on next message)_"
 
         available = "`none`, " + ", ".join(f"`{n}`" for n in personalities)
+
         return f"Unknown personality: `{args}`\n\nAvailable: {available}"
-    
+
+    async def _handle_persona_command(self, event: MessageEvent) -> str:
+        """Handle /persona command - manage personal assistant persona.
+
+        Delegates to the personal_assistant provider via MemoryManager
+        if a running agent with memory is available. Otherwise shows a
+        helpful message about setting up a memory provider.
+        """
+        from hermes_cli.persona_cmd import format_persona_result, parse_persona_command
+
+        args_str = event.get_command_args().strip()
+        parsed = parse_persona_command(args_str)
+
+        if "error" in parsed:
+            return f"Persona error: {parsed['error']}"
+
+        # Try to find a running agent with a MemoryManager.
+        source = event.source
+        session_key = self._session_key_for_source(source)
+        agent = self._running_agents.get(session_key) if session_key else None
+        memory_manager = getattr(agent, "_memory_manager", None) if agent else None
+
+        if memory_manager is None:
+            return (
+                "Persona management requires a running session with a memory provider.\n\n"
+                "Start a new session with:\n"
+                "  /new\n\n"
+                "Or check that a memory provider is configured in config.yaml:\n"
+                "  memory:\n"
+                "    provider: personal_assistant"
+            )
+
+        result = memory_manager.call_memory_action(
+            provider_name="personal_assistant",
+            action=parsed["action"],
+            args=parsed["args"],
+        )
+
+        return format_persona_result(parsed["action"], result)
+
     async def _handle_retry_command(self, event: MessageEvent) -> str:
         """Handle /retry command - re-send the last user message."""
         source = event.source

@@ -174,6 +174,107 @@ class TestProviderPersonaIntegration:
         block = provider.system_prompt_block()
         assert "实习生" in block or "Intern" in block
 
+    def test_persona_status_no_session_returns_default(self, temp_provider):
+        """persona_status without session override should return default persona."""
+        provider, _ = temp_provider
+
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_status",
+        })
+        data = json.loads(result)
+        assert data.get("success"), f"persona_status failed: {data}"
+        assert "persona_key" in data
+        assert data.get("source") == "default"
+        assert not data.get("effective_now", True)
+        assert "prompt_cache_note" in data
+
+    def test_persona_status_session_override(self, temp_provider):
+        """persona_status with session override should return session persona."""
+        provider, _ = temp_provider
+
+        provider.handle_tool_call("memory", {
+            "action": "persona_set",
+            "persona_key": "intern",
+            "persona_scope": "session",
+            "session_id": "test-status-session",
+        })
+
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_status",
+            "session_id": "test-status-session",
+        })
+        data = json.loads(result)
+        assert data.get("success"), f"persona_status failed: {data}"
+        assert data["persona_key"] == "intern"
+        assert data.get("source") == "session"
+        assert data.get("effective_now") is True
+
+    def test_persona_status_includes_style(self, temp_provider):
+        """persona_status with include_style should return style overrides."""
+        provider, _ = temp_provider
+
+        # Set default to ai_companion so it's the effective persona
+        provider.handle_tool_call("memory", {
+            "action": "persona_set",
+            "persona_key": "ai_companion",
+            "persona_scope": "default",
+        })
+        provider.handle_tool_call("memory", {
+            "action": "persona_update_style",
+            "persona_key": "ai_companion",
+            "style": {"user_address": "阿策"},
+        })
+
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_status",
+            "include_style": True,
+        })
+        data = json.loads(result)
+        assert data.get("success"), f"persona_status failed: {data}"
+        assert "style" in data
+        assert data["style"].get("user_address") == "阿策"
+
+    def test_persona_status_includes_memory_focus(self, temp_provider):
+        """persona_status with include_weights should return memory_focus."""
+        provider, _ = temp_provider
+
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_status",
+            "include_weights": True,
+        })
+        data = json.loads(result)
+        assert data.get("success"), f"persona_status failed: {data}"
+        assert "memory_focus" in data
+        # Default persona (life_manager) should have habit/schedule weights
+        focus = data["memory_focus"]
+        assert isinstance(focus, dict)
+        assert len(focus) > 0
+
+    def test_persona_status_invalid_session_falls_back(self, temp_provider):
+        """persona_status with invalid session_id should fall back to default."""
+        provider, _ = temp_provider
+
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_status",
+            "session_id": "nonexistent-session-999",
+        })
+        data = json.loads(result)
+        assert data.get("success"), f"persona_status failed: {data}"
+        assert data.get("source") == "default"
+
+    def test_persona_status_repo_unavailable(self, temp_provider):
+        """persona_status should return persona_not_available when repo missing."""
+        provider, _ = temp_provider
+
+        provider._persona_repo = None
+
+        result = provider.handle_tool_call("memory", {
+            "action": "persona_status",
+        })
+        data = json.loads(result)
+        assert not data.get("success")
+        assert "persona_not_available" in data.get("error", "")
+
     def test_persona_tool_unknown_action(self, temp_provider):
         """Unknown persona action should return error."""
         provider, _ = temp_provider

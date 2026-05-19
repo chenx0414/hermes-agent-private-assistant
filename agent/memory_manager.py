@@ -28,6 +28,7 @@ Usage in run_agent.py:
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import inspect
@@ -387,6 +388,53 @@ class MemoryManager:
                 provider.name, tool_name, e,
             )
             return tool_error(f"Memory tool '{tool_name}' failed: {e}")
+
+    def call_memory_action(self, provider_name: str, action: str, args: dict) -> dict:
+        """Call a memory action on a specific provider by name.
+
+        Used by CLI handlers to invoke provider actions (e.g., persona_status)
+        without directly accessing provider internals.
+
+        Args:
+            provider_name: Name of the registered provider (e.g., "personal_assistant").
+            action: Action string to pass in args.
+            args: Additional arguments for the action.
+
+        Returns:
+            dict with at least ``success`` and ``action`` keys.
+            On failure returns ``{"success": False, "error": ...}``.
+        """
+        provider = self.get_provider(provider_name)
+        if provider is None:
+            return {
+                "success": False,
+                "error": f"provider_not_found",
+                "message": f"Memory provider '{provider_name}' is not loaded.",
+            }
+
+        call_args = dict(args)
+        call_args["action"] = action
+
+        try:
+            raw = provider.handle_tool_call(provider_name, call_args)
+            if isinstance(raw, str):
+                result = json.loads(raw)
+            elif isinstance(raw, dict):
+                result = raw
+            else:
+                result = {"success": False, "error": "unexpected_response_type"}
+            result["action"] = action
+            return result
+        except Exception as e:
+            logger.error(
+                "Memory provider '%s' action '%s' failed: %s",
+                provider_name, action, e,
+            )
+            return {
+                "success": False,
+                "error": "provider_action_failed",
+                "message": str(e),
+            }
 
     # -- Lifecycle hooks -----------------------------------------------------
 

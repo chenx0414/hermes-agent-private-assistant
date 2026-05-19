@@ -110,6 +110,9 @@ COMMAND_REGISTRY: list[CommandDef] = [
 
     CommandDef("personality", "Set a predefined personality", "Configuration",
                args_hint="[name]"),
+    CommandDef("persona", "Manage personal assistant persona", "Configuration",
+               aliases=("personality_settings",),
+               args_hint="[list|get|status|set|style|preview] ..."),
     CommandDef("statusbar", "Toggle the context/model status bar", "Configuration",
                cli_only=True, aliases=("sb",)),
     CommandDef("verbose", "Cycle tool progress display: off -> new -> all -> verbose",

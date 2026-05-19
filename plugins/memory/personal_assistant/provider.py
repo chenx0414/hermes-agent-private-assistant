@@ -1852,6 +1852,8 @@ class PersonalAssistantProvider(MemoryProvider):
             return self._action_persona_update_style(args)
         elif action == "persona_preview":
             return self._action_persona_preview(args)
+        elif action == "persona_status":
+            return self._action_persona_status(args)
         else:
             return json.dumps({"error": f"Unknown action: {action}"})
 
@@ -3752,6 +3754,89 @@ class PersonalAssistantProvider(MemoryProvider):
             }, ensure_ascii=False, default=str)
         except Exception as e:
             logger.error("Error in persona_preview: %s", e)
+            return json.dumps({"success": False, "error": str(e)})
+
+    def _action_persona_status(self, args: dict[str, Any]) -> str:
+        """Handle persona_status action.
+
+        Per spec section 6.4: returns effective persona, source,
+        style, memory_focus, and cache note.
+        """
+        if self._persona_repo is None:
+            return json.dumps({"success": False, "error": "persona_not_available"})
+        try:
+            session_id = args.get("session_id", self._session_id)
+            include_weights = args.get("include_weights", False)
+            include_style = args.get("include_style", False)
+
+            owner_id = self._get_default_user_id()
+
+            # Resolve effective persona
+            effective = self._persona_repo.get_effective_persona(owner_id, session_id)
+            if effective is None:
+                return json.dumps({
+                    "success": False,
+                    "error": "no_persona_configured",
+                    "message": "No persona configured. Use persona_set to configure one.",
+                })
+
+            persona_key = effective["persona_key"]
+
+            # Determine source (session vs default)
+            session_p = self._persona_repo.get_session_persona(owner_id, session_id)
+            if session_p is not None:
+                source = "session"
+                effective_now = True
+            else:
+                source = "default"
+                effective_now = False
+
+            result: dict[str, Any] = {
+                "success": True,
+                "persona_key": persona_key,
+                "source": source,
+                "session_id": session_id,
+                "effective_now": effective_now,
+                "prompt_cache_note": (
+                    "Persona changes apply next session unless explicitly supported."
+                ),
+            }
+
+            # Style override
+            if include_style:
+                profile = get_builtin_profile(persona_key)
+                if profile is not None:
+                    overrides = self._persona_repo.get_style_overrides(owner_id, persona_key)
+                    merged = merge_profile(profile, overrides)
+                    result["style"] = {
+                        "tone": merged.style.tone,
+                        "verbosity": merged.style.verbosity,
+                        "initiative": merged.style.initiative,
+                        "user_address": merged.style.user_address,
+                        "closeness": merged.style.closeness,
+                    }
+
+            # Memory focus weights
+            if include_weights:
+                profile = get_builtin_profile(persona_key)
+                if profile is not None:
+                    overrides = self._persona_repo.get_style_overrides(owner_id, persona_key)
+                    merged = merge_profile(profile, overrides)
+                    weights = dict(merged.policy.dynamic_category_weights)
+                    # Map numeric weights to labels
+                    focus = {}
+                    for k, v in weights.items():
+                        if v >= 0.8:
+                            focus[k] = "high"
+                        elif v >= 0.5:
+                            focus[k] = "medium"
+                        else:
+                            focus[k] = "low"
+                    result["memory_focus"] = focus
+
+            return json.dumps(result, ensure_ascii=False, default=str)
+        except Exception as e:
+            logger.error("Error in persona_status: %s", e)
             return json.dumps({"success": False, "error": str(e)})
 
     @staticmethod

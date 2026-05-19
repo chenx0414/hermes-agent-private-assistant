@@ -464,8 +464,9 @@ def action_train_apply(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
 
     # Step 2: Apply planner to filter safe candidates (planner is a filter, no new objects)
     plan = TrainPlanner().plan([c for c, _ in cand_pairs])
-    safe_pairs = [(c, cid) for (c, cid), safe in zip(cand_pairs, plan.safe_to_apply) if safe]
-    # safe_pairs length equals len(plan.safe_to_apply); IDs preserved by zip alignment
+    # plan.safe_to_apply is the filtered list; use id() set to avoid broken zip logic
+    safe_ids = {id(c) for c in plan.safe_to_apply}
+    safe_pairs = [(c, cid) for c, cid in cand_pairs if id(c) in safe_ids]
 
     # Step 3: Resolve person candidates referenced by safe memory candidates
     person_cand_rows = provider._train_person_candidate_repo.list_by_run(run_id)

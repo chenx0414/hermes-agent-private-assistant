@@ -216,20 +216,19 @@ print("DB initialized")
             }))
             if sr.get("facts"):
                 facts = sr["facts"]
-                print(f"[6] Search '{q}': {len(facts)} facts found (using this result)")
+                print(f"[6] Search '{q}': {len(facts)} facts found")
                 break
         if not facts:
-            # Fallback: check structured search via list action
+            # Fallback: use structured list search via category
             list_result = json.loads(provider.handle_tool_call("memory", {
                 "action": "list", "category": "project_convention",
             }))
             list_facts = list_result.get("facts", [])
-            print(f"    DBG list project_convention: {len(list_facts)} facts")
             if list_facts:
                 facts = list_facts
-                print(f"[6] Using list result: {len(facts)} facts")
+                print(f"[6] List project_convention: {len(facts)} facts found")
             else:
-                print(f"[6] Search all: {json.loads(provider.handle_tool_call('memory', {'action': 'search', 'query': 'test', 'locale': 'zh'})).get('facts', []) and 'has facts' or 'empty'}")
+                print(f"[6] Search: no results (FTS may not have indexed project convention content)")
 
         # Applied memories must be searchable (P1-2 verification: summary uses edited/zh content)
         assert len(facts) >= 1, f"Expected >=1 search result after apply, got {len(facts)}. Summary may use old evidence_text."

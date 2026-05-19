@@ -191,7 +191,7 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
                 )
                 total_evidence += 1
 
-                # Run project extractors on git evidence (same as regular file evidence)
+                # Run project extractors on git commit message evidence
                 from .train_models import EvidenceSpan
                 git_evidence = EvidenceSpan(
                     source_uri=f"git://{commit.commit_sha}",
@@ -227,6 +227,62 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
                                 risk_flags_json=list(gc.risk_flags_json) if gc.risk_flags_json else None,
                             )
                             all_candidates.append(gc)
+
+                # Also scan git diff for this commit and run extractors on it
+                diff_text = git_scanner.scan_diff_for_commit(str(source_path), commit.commit_sha)
+                if diff_text:
+                    diff_src_record = provider._train_source_repo.create(
+                        run_id=run_id, source_uri=f"git://{commit.commit_sha}/diff",
+                        source_kind="git_diff", parser_type="git",
+                        source_hash=commit.commit_sha[:16], source_mtime=commit.authored_at,
+                        source_time=commit.authored_at,
+                        metadata_json={"author_name": commit.author_name},
+                    )
+                    diff_hash = hashlib.sha256(diff_text.encode("utf-8")).hexdigest()[:16]
+                    if not provider._train_evidence_repo.exists_hash(diff_hash, run_id):
+                        diff_ev_record = provider._train_evidence_repo.create(
+                            run_id=run_id, source_id=diff_src_record["id"],
+                            evidence_hash=diff_hash, evidence_text=diff_text,
+                            occurred_at=commit.authored_at,
+                            locator_json={"commit_sha": commit.commit_sha, "source": "git_diff"},
+                            sensitivity="normal",
+                        )
+                        total_evidence += 1
+
+                        diff_evidence = EvidenceSpan(
+                            source_uri=f"git://{commit.commit_sha}/diff",
+                            evidence_text=diff_text,
+                            occurred_at=commit.authored_at,
+                            locator_json={"commit_sha": commit.commit_sha, "source": "git_diff"},
+                            sensitivity="normal",
+                        )
+                        for ext in extractors:
+                            if isinstance(ext, (
+                                ProjectConventionExtractor,
+                                ToolHabitExtractor,
+                                EnvironmentConfigExtractor,
+                                GitDecisionExtractor,
+                                TroubleshootingExtractor,
+                            )):
+                                diff_cands = ext.extract(diff_evidence)
+                                for dc in diff_cands:
+                                    provider._train_memory_candidate_repo.create(
+                                        run_id=run_id, evidence_id=diff_ev_record["id"],
+                                        category_code=dc.category_code,
+                                        content_json=dc.content_json,
+                                        write_action=dc.write_action,
+                                        confidence=dc.confidence,
+                                        temporal_status=dc.temporal_status,
+                                        occurred_at=dc.occurred_at,
+                                        subject_kind=dc.subject_kind,
+                                        subject_key=dc.subject_key,
+                                        subject_person_id=dc.subject_person_id,
+                                        memory_subject_id=dc.memory_subject_id,
+                                        related_person_id=dc.related_person_id,
+                                        tags_json=list(dc.tags_json) if dc.tags_json else None,
+                                        risk_flags_json=list(dc.risk_flags_json) if dc.risk_flags_json else None,
+                                    )
+                                    all_candidates.append(dc)
 
                 if hasattr(provider, "_train_git_commit_repo") and provider._train_git_commit_repo is not None:
                     provider._train_git_commit_repo.create(
@@ -374,7 +430,10 @@ def action_train_apply(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
         matcher = TrainStreamMatcher(provider._conn)
         final_candidates: list[MemoryCandidate] = []
         for cand in all_candidates:
-            if cand.write_action in ("create_stream", "needs_review"):
+            # Only run stream matcher on candidates that already have create_stream write_action
+            # (Step 1c already upgraded approved/edited needs_review to create_stream).
+            # Skip needs_review candidates - they require explicit approval, not auto-match.
+            if cand.write_action == "create_stream":
                 match_result = matcher.match(cand, owner_user_id=owner_id)
                 action = _ACTION_MAP.get(match_result.action, match_result.action)
                 final_candidates.append(MemoryCandidate(
@@ -395,6 +454,7 @@ def action_train_apply(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
                     decision_status=cand.decision_status,
                 ))
             else:
+                # needs_review, add_historical_version, skip_duplicate, etc. - pass through unchanged
                 final_candidates.append(cand)
         all_candidates = final_candidates
 

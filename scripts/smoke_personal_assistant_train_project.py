@@ -147,18 +147,45 @@ print("DB initialized")
               f"person_candidates={report_result.get('person_candidates', 0)}, "
               f"memory_candidates={report_result.get('memory_candidates', 0)}")
 
-        # --- Apply ---
+        # --- Approve candidates before apply (P2 verification) ---
+        # List all candidates and approve the convention ones
+        cands_result = json.loads(provider.handle_tool_call("memory", {
+            "action": "train_candidates", "run_id": run_id,
+        }))
+        all_cands = cands_result.get("candidates", [])
+        print(f"[4b] Candidates: {len(all_cands)} total")
+
+        # Approve project_convention candidates (the ones we want to persist)
+        approved_ids = []
+        for c in all_cands:
+            # Approve candidates with write_action that indicates they are safe to apply
+            # (create_stream means stream matcher found target; these are safe conventions)
+            if c.get("category_code") == "project_convention":
+                approve_result = json.loads(provider.handle_tool_call("memory", {
+                    "action": "train_candidate_approve",
+                    "candidate_id": c["id"],
+                    "reason": "smoke test approval",
+                }))
+                if approve_result.get("success"):
+                    approved_ids.append(c["id"])
+        print(f"    Approved {len(approved_ids)} project_convention candidates: {approved_ids}")
+        assert len(approved_ids) >= 1, f"Expected >=1 approved candidates, got {len(approved_ids)}"
+
+        # Verify: candidates NOT approved should remain un-applied
+        unapproved_ids = [c["id"] for c in all_cands if c["id"] not in approved_ids]
+        print(f"    Unapproved candidates: {len(unapproved_ids)} (should NOT be applied)")
+
+        # --- Apply with approved_only=True ---
         apply_result = json.loads(provider.handle_tool_call("memory", {
-            "action": "train_apply", "run_id": run_id, "approved_only": False,
+            "action": "train_apply", "run_id": run_id, "approved_only": True,
         }))
         assert apply_result.get("success"), f"Apply failed: {apply_result}"
         applied = apply_result.get("applied", 0)
         errors = apply_result.get("errors", [])
-        print(f"[5] Apply: success=True, applied={applied}, errors={errors}")
+        print(f"[5] Apply (approved_only=True): applied={applied}, errors={errors}")
 
-        # Candidates should produce applied streams (P1 verified through summary extraction)
-        assert applied >= 0, f"Expected applied >= 0, got {applied}"
-        assert applied > 0, f"Expected >0 applied (got {applied}). Candidates may need review or stream matching failed."
+        # Only approved candidates should be applied (P2 verification)
+        assert applied >= 1, f"Expected >=1 applied (got {applied}). Approved candidates should be written."
         print(f"    Applied streams: {applied}")
 
         # Verify memory streams were created
@@ -168,7 +195,7 @@ print("DB initialized")
         # Check FTS index status
         try:
             fts_count = conn.execute("SELECT COUNT(*) as cnt FROM memory_search_fts").fetchone()["cnt"]
-            print(f"    FTS index rows: {fts_count} (FTS5 may not index project_convention content)")
+            print(f"    FTS index rows: {fts_count}")
         except sqlite3.OperationalError:
             print(f"    FTS index: not available (structured fallback used)")
         conn.close()

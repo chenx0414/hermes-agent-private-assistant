@@ -190,6 +190,44 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
                     sensitivity="normal",
                 )
                 total_evidence += 1
+
+                # Run project extractors on git evidence (same as regular file evidence)
+                from .train_models import EvidenceSpan
+                git_evidence = EvidenceSpan(
+                    source_uri=f"git://{commit.commit_sha}",
+                    evidence_text=evidence_text,
+                    occurred_at=commit.authored_at,
+                    locator_json={"commit_sha": commit.commit_sha, "source": "git"},
+                    sensitivity="normal",
+                )
+                for ext in extractors:
+                    if isinstance(ext, (
+                        ProjectConventionExtractor,
+                        ToolHabitExtractor,
+                        EnvironmentConfigExtractor,
+                        GitDecisionExtractor,
+                        TroubleshootingExtractor,
+                    )):
+                        git_cands = ext.extract(git_evidence)
+                        for gc in git_cands:
+                            provider._train_memory_candidate_repo.create(
+                                run_id=run_id, evidence_id=ev_record["id"],
+                                category_code=gc.category_code,
+                                content_json=gc.content_json,
+                                write_action=gc.write_action,
+                                confidence=gc.confidence,
+                                temporal_status=gc.temporal_status,
+                                occurred_at=gc.occurred_at,
+                                subject_kind=gc.subject_kind,
+                                subject_key=gc.subject_key,
+                                subject_person_id=gc.subject_person_id,
+                                memory_subject_id=gc.memory_subject_id,
+                                related_person_id=gc.related_person_id,
+                                tags_json=list(gc.tags_json) if gc.tags_json else None,
+                                risk_flags_json=list(gc.risk_flags_json) if gc.risk_flags_json else None,
+                            )
+                            all_candidates.append(gc)
+
                 if hasattr(provider, "_train_git_commit_repo") and provider._train_git_commit_repo is not None:
                     provider._train_git_commit_repo.create(
                         run_id=run_id,

@@ -159,17 +159,18 @@ class TrainApplier:
             value_dict = {"content": str(cand.content_json)}
 
         # Build searchable summary from content
-        content_raw = value_dict.get("content", "")
-        if isinstance(content_raw, dict):
-            summary_text = content_raw.get("zh") or content_raw.get("en", "")
-        elif isinstance(content_raw, str):
-            summary_text = content_raw
-        else:
-            summary_text = ""
-
-        # Fallback to evidence_text if summary is empty
-        if not summary_text and cand.evidence_text:
-            summary_text = cand.evidence_text[:200]
+        # content_json stores multilingual dicts like {"zh": "...", "en": "..."} or flat {"content": "..."}
+        # Check top-level zh/en keys first (most common format from extractors and editors)
+        summary_text = value_dict.get("zh") or value_dict.get("en") or ""
+        if not summary_text:
+            content_raw = value_dict.get("content", "")
+            if isinstance(content_raw, dict):
+                summary_text = content_raw.get("zh") or content_raw.get("en", "")
+            elif isinstance(content_raw, str):
+                summary_text = content_raw
+            # Fallback to evidence_text only if summary is genuinely empty
+            if not summary_text and cand.evidence_text:
+                summary_text = cand.evidence_text[:200]
 
         content = json.dumps(value_dict, ensure_ascii=False)
 

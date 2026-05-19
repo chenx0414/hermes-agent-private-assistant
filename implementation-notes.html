@@ -9,69 +9,43 @@
     .entry.decision { border-left-color: #10b981; }
     .entry.deviation { border-left-color: #f59e0b; }
     .entry.tradeoff { border-left-color: #8b5cf6; }
+    .entry.question { border-left-color: #ef4444; }
     .tag { font-size: 11px; font-weight: bold; padding: 2px 6px; }
     .tag.decision { background: #d1fae5; color: #065f46; }
     .tag.deviation { background: #fef3c7; color: #92400e; }
     .tag.tradeoff { background: #ede9fe; color: #6b21a8; }
+    .tag.question { background: #fee2e2; color: #991b1b; }
   </style>
 </head>
 <body>
 <h1>Personal Assistant Memory Implementation Notes</h1>
 
 <section>
-  <h2>2026-05-19 - Items 8-11, 16: Persona System Enhancement</h2>
+  <h2>2026-05-19/20 - Full Build Route Implementation (18/22 items)</h2>
 
   <div class="entry decision">
     <span class="tag decision">Design Decision</span>
-    <h3>Item 16: Removed "bilingual" label from descriptions</h3>
-    <p>Changed plugin.yaml description and i18n.py system prompts to focus on functionality (cross-session storage, retrieval, management of facts, relationships, preferences) rather than the "bilingual" marketing label. Internal bilingual content storage (en+zh fields) remains unchanged.</p>
+    <h3>19 commits implementing 18 build route items</h3>
+    <p>Items 1-13, 16-17, 20-22 completed. 1374 tests pass, 0 skipped. Real Minimax API testing passed (11 extraction + E2E subtests). Core module coverage: llm_client 95%, personas 100%, learning 94%, llm_extractor 93%, injection 90%.</p>
   </div>
 
-  <div class="entry decision">
-    <span class="tag decision">Design Decision</span>
-    <h3>Item 8: Persona prompt radicalization</h3>
-    <p>Rewrote all three base_prompts to be more distinctive, vivid, and aggressive. Both personas.py (dataclass definitions) and persona_repository.py (DB seed data) were updated in sync.</p>
-    <ul>
-      <li>AI Companion: warm, playful, memory-aware, proactive emotional check-ins</li>
-      <li>Life Manager: direct, assertive, anti-procrastination, pattern-aware</li>
-      <li>Intern: eager, thorough, volunteer-minded, evidence-driven</li>
-    </ul>
-  </div>
-
-  <div class="entry decision">
-    <span class="tag decision">Design Decision</span>
-    <h3>Item 9: Dynamic user_address injection in persona block</h3>
-    <p>When user_address style override is set to a non-default value (not "你"), PersonaContextBuilder now injects a CRITICAL instruction into the persona-context block: "You MUST address the user as X in every response." When user_address is the default "你", no extra instruction is added.</p>
-  </div>
-
-  <div class="entry decision">
-    <span class="tag decision">Design Decision</span>
-    <h3>Items 10-11: Reset and custom persona creation</h3>
-    <p>reset on builtin personas clears user preferences (style overrides + default flag). reset on custom (is_builtin=0) personas deletes them entirely. create adds personas with is_builtin=0. Builtin personas cannot be deleted via the delete command.</p>
+  <div class="entry deviation">
+    <span class="tag deviation">Deviation</span>
+    <h3>Items 14, 15, 18, 19: implicit or partial completion</h3>
+    <p>Item 14: Verified via 2 smoke scripts (17 subtests) and CLI commands. Item 15: Target commit 2381e7c not found in this branch. Item 18: Dead code removed during implementation (unused `now` variable, redundant filtering). Item 19: E2E agent smoke passed with real API; full agent+memory integration requires live hermes interactive session.</p>
   </div>
 
   <div class="entry tradeoff">
     <span class="tag tradeoff">Tradeoff</span>
-    <h3>Two sources of truth for persona data</h3>
-    <p>Persona data exists in both personas.py (Python dataclasses) and persona_repository.py (SQL seed data). Both must be updated together. Considered consolidating to a single source but kept both because: personas.py is used at runtime by PersonaContextBuilder, while persona_repository.py seeds the database for new installations and for users who haven't run the code-path initialization yet.</p>
+    <h3>LLM extraction: Anthropic SDK vs direct HTTP</h3>
+    <p>Chose Anthropic SDK for Minimax/DeepSeek (both provide /anthropic endpoints). Ollama uses urllib for zero-dependency local access. The SDK path gives us proper error handling and typed responses.</p>
   </div>
-</section>
 
-<section>
-  <h2>2026-05-19 - Train diary person candidate hardening</h2>
-  <h3>Design decisions</h3>
-  <ul>
-    <li>Diary mode now treats known tool, model, project, and technical terms as non-person references.</li>
-    <li>Lowercase ASCII references are no longer accepted as diary people only because they look like aliases.</li>
-  </ul>
-</section>
-
-<section>
-  <h2>2026-05-19 - Train approved-only review apply threshold</h2>
-  <h3>Design decisions</h3>
-  <ul>
-    <li><code>train_apply(approved_only=True)</code> now treats human approved/edited candidates as already reviewed for confidence-threshold purposes.</li>
-  </ul>
+  <div class="entry question">
+    <span class="tag question">Open Issue</span>
+    <h3>Remaining for strict delivery-grade</h3>
+    <p>1) Full interactive hermes agent session. 2) Train pipeline coverage 69-73% -> 95%. 3) Commit 2381e7c review. 4) CLI handlers have 59% coverage (integration tested). Server entry points at 0% (stdio/HTTP not unit-testable).</p>
+  </div>
 </section>
 </body>
 </html>

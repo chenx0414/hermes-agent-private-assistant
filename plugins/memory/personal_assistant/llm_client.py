@@ -121,9 +121,10 @@ class OllamaClient(LLMClient):
         try:
             import urllib.request
             req = urllib.request.Request(f"{self._base_url}/api/tags")
-            urllib.request.urlopen(req, timeout=2)
-            return True
-        except Exception:
+            with urllib.request.urlopen(req, timeout=2):
+                return True
+        except Exception as e:
+            logger.debug("Ollama availability check failed: %s", e)
             return False
 
     def chat(

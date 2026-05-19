@@ -9,7 +9,10 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .llm_client import LLMClient
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +93,7 @@ def _parse_json_response(text: str) -> Any:
 class LLMExtractor:
     """Extracts memory facts from conversation using an LLM."""
 
-    def __init__(self, client: Any) -> None:  # LLMClient
+    def __init__(self, client: "LLMClient") -> None:  # LLMClient
         self._client = client
 
     def is_available(self) -> bool:

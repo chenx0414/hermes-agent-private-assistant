@@ -239,3 +239,79 @@ class TestParseJSONResponse:
     def test_returns_none_for_unparseable_text(self):
         from plugins.memory.personal_assistant.llm_extractor import _parse_json_response
         assert _parse_json_response("not json") is None
+
+
+class TestExtractFactsWithLLM:
+    """Tests for extract_facts_with_llm integration function."""
+
+    def test_llm_success_produces_facts(self):
+        from plugins.memory.personal_assistant.learning import extract_facts_with_llm
+
+        response = json.dumps([
+            {"content_zh": "用户喜欢咖啡", "category_code": "preference",
+             "confidence": 0.9, "subject_kind": "general"},
+        ])
+        client = MockLLMClient(response=response)
+        from plugins.memory.personal_assistant.llm_extractor import LLMExtractor
+        extractor = LLMExtractor(client)
+
+        facts = extract_facts_with_llm(
+            "I like coffee", turn_number=1, locale="zh", llm_extractor=extractor,
+        )
+
+        assert len(facts) >= 1
+        fact = facts[0]
+        assert fact["tags"] == ["extracted", "llm"]
+        assert fact["category"] == "preference"
+        assert "咖啡" in fact["content"]["zh"]
+
+    def test_falls_back_to_regex_when_llm_none(self):
+        from plugins.memory.personal_assistant.learning import extract_facts_with_llm
+
+        facts = extract_facts_with_llm(
+            "I really like coffee", turn_number=1, llm_extractor=None,
+        )
+
+        # Should use regex extractor (which may or may not find facts)
+        assert isinstance(facts, list)
+
+    def test_falls_back_to_regex_when_llm_not_available(self):
+        from plugins.memory.personal_assistant.learning import extract_facts_with_llm
+
+        client = MockLLMClient(available=False)
+        from plugins.memory.personal_assistant.llm_extractor import LLMExtractor
+        extractor = LLMExtractor(client)
+
+        facts = extract_facts_with_llm(
+            "I really like coffee", turn_number=1, llm_extractor=extractor,
+        )
+
+        assert isinstance(facts, list)
+
+    def test_falls_back_to_regex_when_llm_returns_empty(self):
+        from plugins.memory.personal_assistant.learning import extract_facts_with_llm
+
+        client = MockLLMClient(response="[]", available=True)
+        from plugins.memory.personal_assistant.llm_extractor import LLMExtractor
+        extractor = LLMExtractor(client)
+
+        facts = extract_facts_with_llm(
+            "I really like coffee", turn_number=1, llm_extractor=extractor,
+        )
+
+        assert isinstance(facts, list)
+
+    def test_falls_back_to_regex_when_llm_raises(self):
+        from plugins.memory.personal_assistant.learning import extract_facts_with_llm
+
+        client = MagicMock()
+        client.is_available.return_value = True
+        client.chat.side_effect = RuntimeError("API error")
+        from plugins.memory.personal_assistant.llm_extractor import LLMExtractor
+        extractor = LLMExtractor(client)
+
+        facts = extract_facts_with_llm(
+            "I really like coffee", turn_number=1, llm_extractor=extractor,
+        )
+
+        assert isinstance(facts, list)

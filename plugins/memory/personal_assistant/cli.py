@@ -191,6 +191,46 @@ def register_cli(subparsers) -> None:
     persona_preview.add_argument("--limit", type=int, default=8, help="Max baseline memories")
     persona_preview.add_argument("--locale", "-l", default="en", help="Language (en/zh)")
 
+    # hermes personal_assistant train
+    train_sub = sub.add_parser("train", help="Batch memory training")
+    train_subparsers = train_sub.add_subparsers(dest="train_command", help="Train commands")
+
+    # hermes personal_assistant train scan <path>
+    train_scan = train_subparsers.add_parser("scan", help="Scan path and extract candidate memories")
+    train_scan.add_argument("path", help="File or directory to scan")
+    train_scan.add_argument("--mode", default="auto", choices=["auto", "diary", "notes", "project", "chat", "mixed"], help="Scan mode")
+    train_scan.add_argument("--since", help="Only scan files after this date")
+    train_scan.add_argument("--until", help="Only scan files before this date")
+    train_scan.add_argument("--git", action="store_true", help="Scan git history (project mode)")
+    train_scan.add_argument("--max-files", type=int, default=0, help="Maximum files to scan")
+    train_scan.add_argument("--max-bytes", type=int, default=0, help="Max bytes per file")
+    train_scan.add_argument("--include", action="append", default=[], help="Glob patterns to include")
+    train_scan.add_argument("--exclude", action="append", default=[], help="Glob patterns to exclude")
+    train_scan.add_argument("--dry-run", action="store_true", default=True, help="Dry run (default)")
+    train_scan.add_argument("--apply", action="store_true", help="Apply safe candidates after scan")
+    train_scan.add_argument("--locale", "-l", default="en", help="Language")
+
+    # hermes personal_assistant train report <run_id>
+    train_report = train_subparsers.add_parser("report", help="Show train run report")
+    train_report.add_argument("run_id", help="Run ID")
+
+    # hermes personal_assistant train apply <run_id>
+    train_apply = train_subparsers.add_parser("apply", help="Apply train run writes")
+    train_apply.add_argument("run_id", help="Run ID")
+    train_apply.add_argument("--include-review", action="store_true", help="Include needs_review candidates")
+
+    # hermes personal_assistant train rollback <run_id>
+    train_rollback = train_subparsers.add_parser("rollback", help="Rollback train run writes")
+    train_rollback.add_argument("run_id", help="Run ID")
+
+    # hermes personal_assistant train status <run_id>
+    train_status = train_subparsers.add_parser("status", help="Show train run status")
+    train_status.add_argument("run_id", help="Run ID")
+
+    # hermes personal_assistant train list
+    train_list = train_subparsers.add_parser("list", help="List train runs")
+    train_list.add_argument("--limit", type=int, default=10, help="Max results")
+
 
 def personal_assistant_command(args) -> None:
     """Handler for hermes personal_assistant CLI command."""
@@ -234,8 +274,10 @@ def personal_assistant_command(args) -> None:
         _handle_opportunities(provider, args)
     elif action == "persona":
         _handle_persona(provider, args)
+    elif action == "train":
+        _handle_train(provider, args)
     else:
-        print("Usage: hermes personal_assistant [list|add|remove|stats|suggest|search|evolve|update]")
+        print("Usage: hermes personal_assistant [list|add|remove|stats|suggest|search|evolve|update|train]")
         print("Run 'hermes personal_assistant list --help' for more options")
 
 
@@ -540,6 +582,58 @@ def _handle_persona(provider, args) -> None:
     else:
         print("Usage: hermes personal_assistant persona [list|get|set|style|preview]")
         print("Run 'hermes personal_assistant persona list --help' for more options")
+        return
+
+    data = json.loads(result)
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def _handle_train(provider, args) -> None:
+    """Handle train subcommands."""
+    train_cmd = getattr(args, "train_command", None)
+    if train_cmd is None:
+        print("Usage: hermes personal_assistant train [scan|report|apply|rollback|status|list]")
+        print("Run 'hermes personal_assistant train scan --help' for more options")
+        return
+
+    if train_cmd == "scan":
+        result = provider.handle_tool_call("memory", {
+            "action": "train_scan",
+            "path": getattr(args, "path", ""),
+            "mode": getattr(args, "mode", "auto"),
+            "dry_run": getattr(args, "dry_run", True),
+            "since": getattr(args, "since", ""),
+            "until": getattr(args, "until", ""),
+            "max_files": getattr(args, "max_files", 0),
+        })
+    elif train_cmd == "report":
+        result = provider.handle_tool_call("memory", {
+            "action": "train_report",
+            "run_id": getattr(args, "run_id", ""),
+        })
+    elif train_cmd == "apply":
+        result = provider.handle_tool_call("memory", {
+            "action": "train_apply",
+            "run_id": getattr(args, "run_id", ""),
+            "include_review": getattr(args, "include_review", False),
+        })
+    elif train_cmd == "rollback":
+        result = provider.handle_tool_call("memory", {
+            "action": "train_rollback",
+            "run_id": getattr(args, "run_id", ""),
+        })
+    elif train_cmd == "status":
+        result = provider.handle_tool_call("memory", {
+            "action": "train_status",
+            "run_id": getattr(args, "run_id", ""),
+        })
+    elif train_cmd == "list":
+        result = provider.handle_tool_call("memory", {
+            "action": "train_list",
+            "limit": getattr(args, "limit", 10),
+        })
+    else:
+        print(f"Unknown train command: {train_cmd}")
         return
 
     data = json.loads(result)

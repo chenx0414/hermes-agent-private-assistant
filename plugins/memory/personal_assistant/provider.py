@@ -203,6 +203,9 @@ class PersonalAssistantProvider(MemoryProvider):
         # Initialize opportunity system (degraded mode if fails per spec section 13.1)
         self._init_opportunity_system()
 
+        # Initialize train system repositories
+        self._init_train_repositories()
+
     def _init_opportunity_system(self) -> None:
         """Initialize opportunity engine, repository, and detectors.
 
@@ -310,6 +313,23 @@ class PersonalAssistantProvider(MemoryProvider):
             self._action_planner = None
             self._action_executor = None
 
+    def _init_train_repositories(self) -> None:
+        """Initialize train system repositories."""
+        from .train_repository import (
+            TrainEvidenceRepository,
+            TrainImportRepository,
+            TrainMemoryCandidateRepository,
+            TrainPersonCandidateRepository,
+            TrainRunRepository,
+            TrainSourceRepository,
+        )
+        self._train_run_repo = TrainRunRepository(self._conn)
+        self._train_source_repo = TrainSourceRepository(self._conn)
+        self._train_evidence_repo = TrainEvidenceRepository(self._conn)
+        self._train_person_candidate_repo = TrainPersonCandidateRepository(self._conn)
+        self._train_memory_candidate_repo = TrainMemoryCandidateRepository(self._conn)
+        self._train_import_repo = TrainImportRepository(self._conn)
+
     def _init_persona_system(self) -> None:
         """Initialize persona system with schema and builtins.
 
@@ -402,6 +422,21 @@ class PersonalAssistantProvider(MemoryProvider):
 
         # Ensure general memory subjects schema (added in 005_general_memory_subjects.sql)
         self._ensure_general_memory_subjects_schema()
+
+        # Ensure train batch memory tables (added in 010_memory_train.sql)
+        self._ensure_train_schema()
+
+    def _ensure_train_schema(self) -> None:
+        """Ensure train batch memory system tables exist (010_memory_train.sql)."""
+        cursor = self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='memory_train_runs'"
+        )
+        if cursor.fetchone() is None:
+            schema_path = Path(__file__).parent / "010_memory_train.sql"
+            if schema_path.exists():
+                with open(schema_path) as f:
+                    self._conn.executescript(f.read())
+                self._conn.commit()
 
     def _ensure_general_memory_subjects_schema(self) -> None:
         """Ensure memory_subjects, memory_subject_aliases tables and new memory_streams columns exist.
@@ -1854,8 +1889,71 @@ class PersonalAssistantProvider(MemoryProvider):
             return self._action_persona_preview(args)
         elif action == "persona_status":
             return self._action_persona_status(args)
+        # Train actions per Train功能_spec section 6.3
+        elif action == "train_scan":
+            return self._action_train_scan(args)
+        elif action == "train_report":
+            return self._action_train_report(args)
+        elif action == "train_apply":
+            return self._action_train_apply(args)
+        elif action == "train_rollback":
+            return self._action_train_rollback(args)
+        elif action == "train_status":
+            return self._action_train_status(args)
+        elif action == "train_list":
+            return self._action_train_list(args)
         else:
             return json.dumps({"error": f"Unknown action: {action}"})
+
+    def _get_train_repos(self) -> bool:
+        """Check if train repositories are available."""
+        return hasattr(self, '_train_run_repo') and self._train_run_repo is not None
+
+    def _action_train_scan(self, args: dict[str, Any]) -> str:
+        """Train scan: scan path and generate candidate memories."""
+        if not self._get_train_repos():
+            return json.dumps({"error": "Train system not initialized"})
+        from .train_actions import action_train_scan
+        return json.dumps(action_train_scan(self, args))
+
+    def _action_train_report(self, args: dict[str, Any]) -> str:
+        """Train report: show detailed run report."""
+        if not self._get_train_repos():
+            return json.dumps({"error": "Train system not initialized"})
+        from .train_actions import action_train_report
+        return json.dumps(action_train_report(self, args))
+
+    def _action_train_apply(self, args: dict[str, Any]) -> str:
+        """Train apply: apply planned writes for a run."""
+        if not self._get_train_repos():
+            return json.dumps({"error": "Train system not initialized"})
+        from .train_actions import action_train_apply
+        return json.dumps(action_train_apply(self, args))
+
+    def _action_train_rollback(self, args: dict[str, Any]) -> str:
+        """Train rollback: revert applied writes for a run."""
+        if not self._get_train_repos():
+            return json.dumps({"error": "Train system not initialized"})
+        from .train_actions import action_train_rollback
+        return json.dumps(action_train_rollback(self, args))
+
+    def _action_train_status(self, args: dict[str, Any]) -> str:
+        """Train status: get status of a specific run."""
+        if not self._get_train_repos():
+            return json.dumps({"error": "Train system not initialized"})
+        run_id = args.get("run_id", "")
+        run = self._train_run_repo.get_by_run_id(run_id) if run_id else None
+        if not run:
+            return json.dumps({"success": False, "error": f"Run not found: {run_id}"})
+        return json.dumps({"success": True, "run": {k: str(v) for k, v in run.items()}})
+
+    def _action_train_list(self, args: dict[str, Any]) -> str:
+        """Train list: list recent train runs."""
+        if not self._get_train_repos():
+            return json.dumps({"error": "Train system not initialized"})
+        limit = args.get("limit", 10)
+        runs = self._train_run_repo.list_runs(limit=limit)
+        return json.dumps({"success": True, "runs": [{k: str(v) for k, v in r.items()} for r in runs]})
 
     def _action_add(self, args: dict[str, Any], locale: str) -> str:
         """Handle add action using repositories."""

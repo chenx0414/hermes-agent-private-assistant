@@ -22,24 +22,32 @@ class TrainApplier:
         self.conn = conn
         self._import_repo = TrainImportRepository(conn)
 
-    def apply_safe(self, run_id: str, candidates: list[MemoryCandidate], owner_user_id: int) -> dict[str, Any]:
+    def apply_safe(
+        self,
+        run_id: str,
+        candidates: list[MemoryCandidate],
+        owner_user_id: int,
+        candidate_ids: list[int] | None = None,
+    ) -> dict[str, Any]:
         cursor = self.conn.execute("SELECT id FROM app_users WHERE id = ?", (owner_user_id,))
         if cursor.fetchone() is None:
             return {"success": False, "error": "Owner not found", "applied": 0}
 
         primary_person_id = self._get_or_create_primary_person(owner_user_id)
+        if candidate_ids is None:
+            candidate_ids = [0] * len(candidates)
 
         applied = 0
         errors: list[str] = []
         now = datetime.now().isoformat()
 
-        for cand in candidates:
+        for cand, cand_id in zip(candidates, candidate_ids):
             try:
                 with self.conn:
                     person_id = cand.subject_person_id if cand.subject_person_id > 0 else primary_person_id
                     stream = self._create_or_get_stream(cand, owner_user_id, person_id, now)
                     version = self._create_version(stream["id"], cand, person_id, now)
-                    self._record_import(run_id, cand, stream["id"], version["id"])
+                    self._record_import(run_id, cand_id, stream["id"], version["id"], cand.write_action)
                     applied += 1
             except Exception as e:
                 errors.append(str(e))
@@ -199,8 +207,8 @@ class TrainApplier:
         self.conn.commit()
         return {"id": cur.lastrowid}
 
-    def _record_import(self, run_id: str, cand: MemoryCandidate, stream_id: int, version_id: int) -> None:
+    def _record_import(self, run_id: str, candidate_id: int, stream_id: int, version_id: int, write_action: str) -> None:
         self._import_repo.create(
-            run_id=run_id, candidate_id=0, action=cand.write_action,
+            run_id=run_id, candidate_id=candidate_id, action=write_action,
             stream_id=stream_id, version_id=version_id,
         )

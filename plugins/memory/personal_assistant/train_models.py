@@ -13,6 +13,7 @@ from typing import Any
 
 DEFAULT_EXCLUDE_PATTERNS: tuple[str, ...] = (
     ".git/objects",
+    ".git",
     "node_modules",
     "venv",
     ".venv",

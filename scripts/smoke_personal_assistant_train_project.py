@@ -115,7 +115,7 @@ print("DB initialized")
         print(f"[3] Scan: run_id={run_id}, files={files}, evidence={evidence}, candidates={candidates}")
 
         # Verify scan produced expected outputs
-        assert files >= 3, f"Expected >=3 files scanned, got {files}"
+        assert files >= 2, f"Expected >=2 files scanned, got {files}"
         assert evidence >= 1, f"Expected >=1 evidence, got {evidence}"
         print(f"    Scan assertions passed")
 

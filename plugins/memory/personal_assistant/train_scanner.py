@@ -25,13 +25,22 @@ class TrainScanner:
 
     @staticmethod
     def _is_excluded(path: Path, extra_exclude: Sequence[str] = ()) -> bool:
-        str_path = str(path)
+        path_parts = path.parts  # tuple of segments, e.g. (".github", "workflows", "ci.yml")
         for pattern in list(DEFAULT_EXCLUDE_PATTERNS) + list(extra_exclude):
             if pattern.startswith("*."):
                 if path.suffix.lower() == pattern[1:]:
                     return True
-            elif pattern in str_path:
-                return True
+            elif "/" in pattern:
+                # Multi-segment pattern like ".git/objects": all parts must appear consecutively
+                pat_parts = tuple(pattern.split("/"))
+                pat_len = len(pat_parts)
+                for i in range(len(path_parts) - pat_len + 1):
+                    if path_parts[i:i + pat_len] == pat_parts:
+                        return True
+            else:
+                # Single-segment directory/file name: match any path segment exactly
+                if pattern in path_parts:
+                    return True
         return False
 
     @staticmethod

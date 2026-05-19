@@ -355,9 +355,14 @@ def action_train_apply(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
     from .train_applier import TrainApplier
     from .train_planner import TrainPlanner
 
+    # Track (candidate, candidate_id) pairs throughout the pipeline to avoid:
+    # - MemoryCandidate is not hashable (dict field content_json), so can't use dict
+    # - .index() uses value equality and maps duplicate candidates to wrong ID
+    # Each transformation step rebuilds the pair list in the same order.
+    cand_pairs: list[tuple[MemoryCandidate, int]] = []
+
     # Step 1: Load all memory candidates from DB
     cand_rows = provider._train_memory_candidate_repo.list_by_run(run_id)
-    all_candidates: list[MemoryCandidate] = []
     for row in cand_rows:
         content = json.loads(row["content_json"]) if isinstance(row["content_json"], str) else row["content_json"]
 
@@ -368,7 +373,7 @@ def action_train_apply(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
             if ev:
                 evidence_text = ev.get("evidence_text", "") or ""
 
-        all_candidates.append(MemoryCandidate(
+        cand = MemoryCandidate(
             category_code=row["category_code"],
             content_json=content,
             write_action=row.get("write_action", "create_stream"),
@@ -384,41 +389,40 @@ def action_train_apply(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
             temporal_status=row.get("temporal_status", "current_candidate") or "current_candidate",
             target_stream_id=row.get("target_stream_id", 0) or 0,
             decision_status=row.get("decision_status", "planned") or "planned",
-        ))
+        )
+        cand_pairs.append((cand, row["id"]))
 
-    # Step 1b: Filter by approved_only if specified
+    # Step 1b: Filter by approved_only (keep pairs in sync)
     approved_only = args.get("approved_only", False)
     if approved_only:
-        all_candidates = [
-            c for c in all_candidates
-            if c.decision_status in ("approved", "edited")
-        ]
+        cand_pairs = [(c, cid) for c, cid in cand_pairs
+                      if c.decision_status in ("approved", "edited")]
 
-    # Step 1c: Override write_action for approved/edited candidates that would otherwise need review
-    # (create new objects since MemoryCandidate is frozen)
-    all_candidates = [
-        MemoryCandidate(
-            category_code=c.category_code,
-            content_json=c.content_json,
-            write_action="create_stream" if (c.decision_status in ("approved", "edited") and c.write_action == "needs_review") else c.write_action,
-            evidence_text=c.evidence_text,
-            source_uri=c.source_uri,
-            subject_person_id=c.subject_person_id,
-            related_person_id=c.related_person_id,
-            memory_subject_id=c.memory_subject_id,
-            subject_kind=c.subject_kind,
-            subject_key=c.subject_key,
-            occurred_at=c.occurred_at,
-            confidence=c.confidence,
-            temporal_status=c.temporal_status,
-            target_stream_id=c.target_stream_id,
-            decision_status=c.decision_status,
+    # Step 1c: Override write_action for approved/edited candidates that need review
+    # (MemoryCandidate is frozen, so rebuild pairs explicitly)
+    new_pairs: list[tuple[MemoryCandidate, int]] = []
+    for cand, cid in cand_pairs:
+        new_cand = MemoryCandidate(
+            category_code=cand.category_code,
+            content_json=cand.content_json,
+            write_action="create_stream" if (cand.decision_status in ("approved", "edited") and cand.write_action == "needs_review") else cand.write_action,
+            evidence_text=cand.evidence_text,
+            source_uri=cand.source_uri,
+            subject_person_id=cand.subject_person_id,
+            related_person_id=cand.related_person_id,
+            memory_subject_id=cand.memory_subject_id,
+            subject_kind=cand.subject_kind,
+            subject_key=cand.subject_key,
+            occurred_at=cand.occurred_at,
+            confidence=cand.confidence,
+            temporal_status=cand.temporal_status,
+            target_stream_id=cand.target_stream_id,
+            decision_status=cand.decision_status,
         )
-        for c in all_candidates
-    ]
+        new_pairs.append((new_cand, cid))
+    cand_pairs = new_pairs
 
-    # Step 1d: Run stream matching to determine target_stream_id and write_action for each candidate
-    # Only for project mode - diary mode uses extractor write_actions directly
+    # Step 1d: Run stream matching (project mode only)
     run_config = json.loads(run.get("config_json", "{}")) if run.get("config_json") else {}
     apply_mode = run_config.get("mode", "auto")
     if apply_mode == "project":
@@ -428,49 +432,50 @@ def action_train_apply(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
         }
         from .train_stream_matcher import TrainStreamMatcher
         matcher = TrainStreamMatcher(provider._conn)
-        final_candidates: list[MemoryCandidate] = []
-        for cand in all_candidates:
-            # Only run stream matcher on candidates that already have create_stream write_action
-            # (Step 1c already upgraded approved/edited needs_review to create_stream).
-            # Skip needs_review candidates - they require explicit approval, not auto-match.
+        matched_pairs: list[tuple[MemoryCandidate, int]] = []
+        for cand, cid in cand_pairs:
             if cand.write_action == "create_stream":
                 match_result = matcher.match(cand, owner_user_id=owner_id)
                 action = _ACTION_MAP.get(match_result.action, match_result.action)
-                final_candidates.append(MemoryCandidate(
-                    category_code=cand.category_code,
-                    content_json=cand.content_json,
-                    write_action=action,
-                    evidence_text=cand.evidence_text,
-                    source_uri=cand.source_uri,
-                    subject_person_id=cand.subject_person_id,
-                    related_person_id=cand.related_person_id,
-                    memory_subject_id=cand.memory_subject_id,
-                    subject_kind=cand.subject_kind,
-                    subject_key=cand.subject_key,
-                    occurred_at=cand.occurred_at,
-                    confidence=cand.confidence,
-                    temporal_status=cand.temporal_status,
-                    target_stream_id=match_result.target_stream_id,
-                    decision_status=cand.decision_status,
+                matched_pairs.append((
+                    MemoryCandidate(
+                        category_code=cand.category_code,
+                        content_json=cand.content_json,
+                        write_action=action,
+                        evidence_text=cand.evidence_text,
+                        source_uri=cand.source_uri,
+                        subject_person_id=cand.subject_person_id,
+                        related_person_id=cand.related_person_id,
+                        memory_subject_id=cand.memory_subject_id,
+                        subject_kind=cand.subject_kind,
+                        subject_key=cand.subject_key,
+                        occurred_at=cand.occurred_at,
+                        confidence=cand.confidence,
+                        temporal_status=cand.temporal_status,
+                        target_stream_id=match_result.target_stream_id,
+                        decision_status=cand.decision_status,
+                    ),
+                    cid,
                 ))
             else:
-                # needs_review, add_historical_version, skip_duplicate, etc. - pass through unchanged
-                final_candidates.append(cand)
-        all_candidates = final_candidates
+                # needs_review, add_historical_version, etc. - pass through unchanged
+                matched_pairs.append((cand, cid))
+        cand_pairs = matched_pairs
 
-    # Step 2: Apply planner to filter safe candidates
-    plan = TrainPlanner().plan(all_candidates)
-    safe_candidates = plan.safe_to_apply
+    # Step 2: Apply planner to filter safe candidates (planner is a filter, no new objects)
+    plan = TrainPlanner().plan([c for c, _ in cand_pairs])
+    safe_pairs = [(c, cid) for (c, cid), safe in zip(cand_pairs, plan.safe_to_apply) if safe]
+    # safe_pairs length equals len(plan.safe_to_apply); IDs preserved by zip alignment
 
     # Step 3: Resolve person candidates referenced by safe memory candidates
     person_cand_rows = provider._train_person_candidate_repo.list_by_run(run_id)
     name_to_person_id = _resolve_person_candidates(
-        provider._conn, run_id, person_cand_rows, safe_candidates, owner_id,
+        provider._conn, run_id, person_cand_rows, [c for c, _ in safe_pairs], owner_id,
     )
 
     # Step 4: Map person IDs through safe candidates (rebuild with resolved IDs)
-    final_candidates: list[MemoryCandidate] = []
-    for cand in safe_candidates:
+    final_pairs: list[tuple[MemoryCandidate, int]] = []
+    for cand, cid in safe_pairs:
         spid = cand.subject_person_id
         rpid = cand.related_person_id
 
@@ -487,25 +492,31 @@ def action_train_apply(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
                             spid = pid
                         break
 
-        final_candidates.append(MemoryCandidate(
-            category_code=cand.category_code,
-            content_json=cand.content_json,
-            write_action=cand.write_action,
-            evidence_text=cand.evidence_text,
-            source_uri=cand.source_uri,
-            subject_person_id=spid,
-            related_person_id=rpid,
-            memory_subject_id=cand.memory_subject_id,
-            subject_kind=cand.subject_kind,
-            subject_key=cand.subject_key,
-            occurred_at=cand.occurred_at,
-            confidence=cand.confidence,
-            temporal_status=cand.temporal_status,
-            target_stream_id=cand.target_stream_id,
-            decision_status=cand.decision_status,
+        final_pairs.append((
+            MemoryCandidate(
+                category_code=cand.category_code,
+                content_json=cand.content_json,
+                write_action=cand.write_action,
+                evidence_text=cand.evidence_text,
+                source_uri=cand.source_uri,
+                subject_person_id=spid,
+                related_person_id=rpid,
+                memory_subject_id=cand.memory_subject_id,
+                subject_kind=cand.subject_kind,
+                subject_key=cand.subject_key,
+                occurred_at=cand.occurred_at,
+                confidence=cand.confidence,
+                temporal_status=cand.temporal_status,
+                target_stream_id=cand.target_stream_id,
+                decision_status=cand.decision_status,
+            ),
+            cid,
         ))
 
-    result = TrainApplier(provider._conn).apply_safe(run_id, final_candidates, owner_id)
+    final_candidates = [c for c, _ in final_pairs]
+    final_candidate_ids = [cid for _, cid in final_pairs]
+
+    result = TrainApplier(provider._conn).apply_safe(run_id, final_candidates, owner_id, candidate_ids=final_candidate_ids)
 
     # Step 5: Rebuild search indices (FTS + semantic)
     if provider._search_index_available and provider._search_index is not None:

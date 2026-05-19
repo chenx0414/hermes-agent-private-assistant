@@ -304,3 +304,117 @@ class TestProviderPersonaIntegration:
 
         block = provider.system_prompt_block()
         assert "<persona-baseline-memory>" in block or "Baseline memories" in block
+
+    # ---- Reset ----
+
+    def test_persona_reset_builtin_clears_overrides(self, temp_provider):
+        """Reset builtin persona should clear style overrides."""
+        provider, _ = temp_provider
+
+        provider.handle_tool_call("memory", {
+            "action": "persona_update_style",
+            "persona_key": "ai_companion",
+            "style": {"user_address": "小马"},
+        })
+
+        result = json.loads(provider.handle_tool_call("memory", {
+            "action": "persona_reset",
+            "persona_key": "ai_companion",
+        }))
+        assert result["success"] is True
+        assert result["action"] == "reset"
+
+    def test_persona_reset_nonexistent_returns_error(self, temp_provider):
+        """Reset nonexistent persona should return error."""
+        provider, _ = temp_provider
+
+        result = json.loads(provider.handle_tool_call("memory", {
+            "action": "persona_reset",
+            "persona_key": "nonexistent",
+        }))
+        assert result["success"] is False
+        assert result["error"] == "persona_not_found"
+
+    # ---- Create ----
+
+    def test_persona_create_custom(self, temp_provider):
+        """Create custom persona should succeed."""
+        provider, _ = temp_provider
+
+        result = json.loads(provider.handle_tool_call("memory", {
+            "action": "persona_create",
+            "persona_key": "my_custom",
+            "display_name": "My Custom",
+            "description": "A test custom persona",
+            "base_prompt": "You are a custom test persona.",
+        }))
+        assert result["success"] is True
+        assert result["persona_key"] == "my_custom"
+
+    def test_persona_create_duplicate_returns_error(self, temp_provider):
+        """Create duplicate persona should return error."""
+        provider, _ = temp_provider
+
+        provider.handle_tool_call("memory", {
+            "action": "persona_create",
+            "persona_key": "dup_test",
+            "display_name": "Duplicate Test",
+        })
+
+        result = json.loads(provider.handle_tool_call("memory", {
+            "action": "persona_create",
+            "persona_key": "dup_test",
+            "display_name": "Duplicate Again",
+        }))
+        assert result["success"] is False
+
+    # ---- Delete ----
+
+    def test_persona_delete_builtin_returns_error(self, temp_provider):
+        """Delete builtin persona should return error."""
+        provider, _ = temp_provider
+
+        result = json.loads(provider.handle_tool_call("memory", {
+            "action": "persona_delete",
+            "persona_key": "ai_companion",
+        }))
+        assert result["success"] is False
+        assert result["error"] == "cannot_delete_builtin"
+
+    def test_persona_delete_custom_succeeds(self, temp_provider):
+        """Delete custom persona should succeed."""
+        provider, _ = temp_provider
+
+        provider.handle_tool_call("memory", {
+            "action": "persona_create",
+            "persona_key": "to_delete",
+            "display_name": "To Delete",
+        })
+
+        result = json.loads(provider.handle_tool_call("memory", {
+            "action": "persona_delete",
+            "persona_key": "to_delete",
+        }))
+        assert result["success"] is True
+        assert result["action"] == "deleted"
+
+    # ---- Preview custom ----
+
+    def test_persona_preview_custom(self, temp_provider):
+        """Custom persona preview should work."""
+        provider, _ = temp_provider
+
+        provider.handle_tool_call("memory", {
+            "action": "persona_create",
+            "persona_key": "preview_test",
+            "display_name": "Preview Test",
+            "base_prompt": "You are a preview test persona.",
+            "tone": "friendly",
+        })
+
+        result = json.loads(provider.handle_tool_call("memory", {
+            "action": "persona_preview",
+            "persona_key": "preview_test",
+        }))
+        assert result["success"] is True
+        assert "Preview Test" in result.get("rendered", "")

@@ -15,6 +15,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 # Persona key validation pattern per spec section 8.2
+# Must match: lowercase letter, then lowercase/underscore/digits, 1-64 chars total
 PERSONA_KEY_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 # Builtin persona definitions per spec section 6
@@ -246,7 +247,7 @@ class PersonaRepository:
     def validate_persona_key(self, persona_key: str) -> None:
         """Validate persona_key format per spec section 8.2.
 
-        Must match ^[a-z][a-z0-9_]{1,63}$
+        Must match ^[a-z][a-z0-9_]{0,63}$ (lowercase letter + 0-63 more chars, 1-64 total)
         Raises ValueError on invalid key.
         """
         if not isinstance(persona_key, str) or not PERSONA_KEY_PATTERN.match(persona_key):
@@ -583,7 +584,6 @@ class PersonaRepository:
             raise ValueError(f"Persona '{persona_key}' not found")
 
         is_builtin = persona.get("is_builtin", 1)
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
         if is_builtin:
             # Clear user preferences (style overrides + default flag)
@@ -603,7 +603,12 @@ class PersonaRepository:
         else:
             # Delete custom persona entirely
             self._conn.execute(
-                "DELETE FROM user_persona_preferences WHERE persona_key = ?",
+                "DELETE FROM user_persona_preferences "
+                "WHERE owner_user_id = ? AND persona_key = ?",
+                (owner_user_id, persona_key),
+            )
+            self._conn.execute(
+                "DELETE FROM session_persona_state WHERE persona_key = ?",
                 (persona_key,),
             )
             self._conn.execute(

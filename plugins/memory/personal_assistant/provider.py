@@ -4097,7 +4097,11 @@ class PersonalAssistantProvider(MemoryProvider):
 
             profile = get_builtin_profile(persona_key)
             if profile is None:
-                return json.dumps({"success": False, "error": "persona_not_found"})
+                # Build PersonaProfile from DB for custom personas
+                db_persona = self._persona_repo.get_persona(persona_key)
+                if db_persona is None:
+                    return json.dumps({"success": False, "error": "persona_not_found"})
+                profile = _profile_from_db(db_persona)
 
             owner_id = self._get_default_user_id()
 
@@ -4236,6 +4240,39 @@ class PersonalAssistantProvider(MemoryProvider):
         if self._persona_repo is None:
             return False
         return self._persona_repo.get_persona(persona_key) is not None
+
+
+def _profile_from_db(db_persona: dict) -> "PersonaProfile":
+    """Build a PersonaProfile from database row data.
+
+    Used for custom personas (is_builtin=0) that don't have a builtin builder.
+    """
+    import json
+    from plugins.memory.personal_assistant.personas import (
+        PersonaProfile, PersonaStyle, PersonaPolicy,
+    )
+
+    style_raw = db_persona.get("style_defaults_json") or "{}"
+    try:
+        style_data = json.loads(style_raw)
+    except (json.JSONDecodeError, TypeError):
+        style_data = {}
+
+    return PersonaProfile(
+        key=db_persona["persona_key"],
+        display_name=db_persona.get("display_name", ""),
+        description=db_persona.get("description", ""),
+        base_prompt=db_persona.get("base_prompt", ""),
+        style=PersonaStyle(
+            tone=style_data.get("tone", "neutral"),
+            verbosity=style_data.get("verbosity", "medium"),
+            initiative=style_data.get("initiative", "moderate"),
+            user_address=style_data.get("user_address", "你"),
+            closeness=style_data.get("closeness", "normal"),
+        ),
+        policy=PersonaPolicy(),
+        safety_boundaries=(),
+    )
 
     # Public API methods for opportunity actions
 

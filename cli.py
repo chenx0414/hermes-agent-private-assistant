@@ -5770,7 +5770,7 @@ class HermesCLI:
                         mm.add_provider(provider)
                         from hermes_constants import get_hermes_home
                         mm.initialize_all(
-                            session_id="cli-persona",
+                            session_id=self.session_id,
                             hermes_home=str(get_hermes_home()),
                         )
                         memory_manager = mm
@@ -5786,10 +5786,15 @@ class HermesCLI:
             )
             return
 
+        # Inject session ID for session-aware actions so --session scope
+        # targets the correct CLI session, not the provider's internal ID.
+        args = dict(parsed["args"])
+        args.setdefault("session_id", self.session_id)
+
         result = memory_manager.call_memory_action(
             provider_name="personal_assistant",
             action=parsed["action"],
-            args=parsed["args"],
+            args=args,
         )
 
         print()

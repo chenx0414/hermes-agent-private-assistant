@@ -767,14 +767,16 @@ them into invariants before re-requesting review.
 <claude-mem-context>
 # Memory Context
 
-# [hermes-agent] recent context, 2026-05-19 9:57am GMT+8
+# [hermes-agent] recent context, 2026-05-11 12:10pm GMT+8
 
-Legend: 🎯session 🔴bugfix 🟣feature 🔄refactor ✅change 🔵discovery ⚖️decision 🚨security_alert 🔐security_note
+Legend: 🎯session 🔴bugfix 🟣feature 🔄refactor ✅change 🔵discovery ⚖️decision
 Format: ID TIME TYPE TITLE
 Fetch details: get_observations([IDs]) | Search: mem-search skill
 
-Stats: 50 obs (13,797t read) | 1,808,683t work | 99% savings
+Stats: 50 obs (13,609t read) | 1,758,689t work | 99% savings
 
+### May 7, 2026
+S78 Committed P1 fix to feat/personal-assistant-memory-optimization branch (May 7 at 1:58 PM)
 ### May 8, 2026
 S79 Both P1 memory injection bugs verified fixed in production test (May 8 at 10:34 AM)
 S80 P2 memory injection fix complete - all 51 injection tests and 500 memory tests pass (May 8 at 11:56 AM)
@@ -785,7 +787,15 @@ S83 Tightened personal_assistant provider test assertion (May 9 at 12:13 AM)
 S84 P1 dry-run bug fixed - commits to feat/personal-assistant-memory-optimization (May 9 at 12:41 AM)
 S87 Phase 5 and Phase 6 complete - general memory system fully operational (May 9 at 10:57 AM)
 ### May 11, 2026
-888 11:12a 🔴 Schema compatibility guard added for memory_subjects table
+880 10:50a 🔵 Tests Reveal ALTER TABLE Tests Need Provider Integration
+881 11:10a 🔵 Memory query resolver uses keyword-based mode detection
+882 " 🟣 MemoryQueryResolution extended for general memory subjects
+883 11:11a ✅ query_resolver imports general_taxonomy for non-person memory routing
+884 " 🟣 Step 5 general subject resolution added to query resolver
+885 " ✅ Retriever routing now checks memory_subject_id before person subjects
+886 " 🟣 Repository supports general memory subjects via memory_subjects JOIN
+887 11:12a 🔴 memory_subjects JOIN causes test failures on missing table
+888 " 🔴 Schema compatibility guard added for memory_subjects table
 889 " 🔵 Schema guard reduced failures from 96 to 62
 890 11:13a 🔵 memory_subject_id column missing from memory_streams schema
 891 " 🔵 current_memory_versions view missing memory_subject_id in SELECT
@@ -817,7 +827,6 @@ S88 All 16 phases of general memory subject system completed; 746/746 memory tes
 916 " 🔴 provider.py _ensure_general_memory_view_columns also missing subject_key LEFT JOIN
 917 11:48a 🔴 provider.py inline migration updated with LEFT JOIN for subject_key
 918 " 🟣 All 16 phases of general memory subject system completed; 746/746 memory tests pass
-S89 All 3 P1 review bugs fixed and committed in single session (May 11 at 11:48 AM)
 919 11:56a 🔴 P1: category_code parameter ignored in _action_add
 920 " 🔵 Code review found 5 bugs in general memory system
 921 " 🔴 P1: _action_search also needs category_code support
@@ -829,15 +838,7 @@ S89 All 3 P1 review bugs fixed and committed in single session (May 11 at 11:48 
 927 12:08p 🔴 P1-1 fixed: default aliases added for general subjects in provider.py
 928 12:09p 🔴 P1-2 fixed: reordered sync_turn to extract general facts before person facts
 929 12:10p 🔴 All 3 P1 review bugs fixed and committed in single session
-930 12:15p 🔴 P1: Subject alias matching misses CJK natural queries
-931 " 🔴 P1: Ambiguous subject aliases silently resolve to first match
-932 " ✅ P2: Auto-persisting current-project aliases pollutes global alias table
-933 " 🔴 P2 fix: Removed contextual aliases from auto-addition
-934 12:16p 🔴 Implemented P1 fixes: CJK alias matching and ambiguous alias detection
-935 12:17p 🔴 Syntax error: @dataclass decorator misplaced by edit
-936 " 🔴 50 tests fail after P1 changes, 17 in subject_resolver
-937 12:19p 🔴 All 746 memory plugin tests pass after P1+P2 fixes
-S90 All 746 memory plugin tests pass after P1+P2 fixes (May 11 at 12:19 PM)
+S89 All 3 P1 review bugs fixed and committed in single session (May 11 at 12:10 PM)
 
-Access 1809k tokens of past work via get_observations([IDs]) or mem-search skill.
+Access 1759k tokens of past work via get_observations([IDs]) or mem-search skill.
 </claude-mem-context>

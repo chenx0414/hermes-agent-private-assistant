@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
-from plugins.memory.personal_assistant.train_diary_filters import DiaryNoiseFilter
+from plugins.memory.personal_assistant.train_diary_filters import (
+    DiaryNoiseFilter,
+    filter_diary_person_candidates,
+)
 from plugins.memory.personal_assistant.train_diary_persons import DiaryPersonCandidateScorer
+from plugins.memory.personal_assistant.train_models import PersonCandidate
 
 
 def test_frontmatter_and_navigation_are_not_people():
@@ -44,3 +48,35 @@ def test_repeated_nickname_gets_higher_confidence():
     decision = scorer.score("小宝宝", "和小宝宝吃饭")
 
     assert decision.confidence >= 0.7
+
+
+def test_tool_names_are_not_people_by_default():
+    scorer = DiaryPersonCandidateScorer()
+
+    decision = scorer.score("Claude Code", "让 Claude Code 整理 skills")
+
+    assert decision.candidate_type == "non_person_subject"
+    assert decision.confidence == 0.0
+
+
+def test_lowercase_project_terms_are_filtered_from_diary_people():
+    candidates = [
+        PersonCandidate(
+            raw_reference="hermes",
+            normalized_reference="hermes",
+            candidate_type="explicit_name",
+            resolution_status="new_candidate",
+            confidence=0.6,
+        ),
+        PersonCandidate(
+            raw_reference="asai",
+            normalized_reference="asai",
+            candidate_type="explicit_name",
+            resolution_status="new_candidate",
+            confidence=0.7,
+        ),
+    ]
+
+    filtered = filter_diary_person_candidates(candidates, "和 asai 讨论 hermes train 记忆系统")
+
+    assert [candidate.raw_reference for candidate in filtered] == ["asai"]

@@ -45,6 +45,24 @@ DIARY_ALLOWED_REFERENCES = frozenset({
     "室友",
 })
 
+DIARY_NON_PERSON_REFERENCES = frozenset({
+    "claude",
+    "claude code",
+    "codex",
+    "deepseek",
+    "gemini",
+    "gpt",
+    "harness",
+    "hermes",
+    "hermes-agent",
+    "memory",
+    "minimax",
+    "openai",
+    "pareto code router",
+    "skills",
+    "train",
+})
+
 _CJK_NAME = re.compile(r"^[\u4e00-\u9fff]{2,4}$")
 _ASCII_ALIAS = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{1,32}$")
 _EXPLICIT_RELATION_TEXT = re.compile(
@@ -76,6 +94,8 @@ class DiaryNoiseFilter:
         if not raw:
             return True
         if raw in DIARY_PERSON_NOISE:
+            return True
+        if raw.lower() in DIARY_NON_PERSON_REFERENCES:
             return True
         if raw.lower() in DIARY_ALLOWED_REFERENCES:
             return False
@@ -114,6 +134,8 @@ def filter_diary_person_candidates(
             continue
         if raw in DIARY_PERSON_NOISE:
             continue
+        if raw_lower in DIARY_NON_PERSON_REFERENCES:
+            continue
         if cand.resolution_status == "resolved":
             filtered.append(cand)
             seen.add(raw)
@@ -122,7 +144,7 @@ def filter_diary_person_candidates(
             filtered.append(cand)
             seen.add(raw)
             continue
-        if _ASCII_ALIAS.fullmatch(raw) and raw[0].islower():
+        if _ASCII_ALIAS.fullmatch(raw) and raw[0].islower() and _has_direct_social_signal(raw, evidence_text):
             filtered.append(cand)
             seen.add(raw)
             continue
@@ -133,6 +155,16 @@ def filter_diary_person_candidates(
                 filtered.append(cand)
                 seen.add(raw)
     return filtered
+
+
+def _has_direct_social_signal(raw_reference: str, evidence_text: str) -> bool:
+    escaped = re.escape(raw_reference)
+    return re.search(
+        rf"(?:和|跟|与)\s*{escaped}\s*(?:一起|聊天|讨论|玩|打|吃饭)"
+        rf"|{escaped}\s*(?:说|聊|讨论|帮|安排|一起)",
+        evidence_text,
+        re.I,
+    ) is not None
 
 
 def apply_diary_candidate_policy(candidate: MemoryCandidate) -> MemoryCandidate:

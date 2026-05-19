@@ -10,9 +10,8 @@ import json
 import math
 import struct
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
-
-import numpy as np
+from functools import lru_cache
+from typing import Callable, Protocol, runtime_checkable
 
 
 @dataclass(frozen=True)
@@ -133,13 +132,12 @@ def l2_normalize(vector: list[float] | tuple[float, ...]) -> tuple[float, ...]:
     Returns:
         L2-normalized tuple
     """
-    arr = np.array(vector, dtype=np.float32)
-    norm = np.linalg.norm(arr)
+    values = [float(value) for value in vector]
+    norm = math.sqrt(sum(value * value for value in values))
     if norm < 1e-10:
         # Avoid division by zero - return zero vector
-        return tuple(np.zeros(len(vector), dtype=np.float32).tolist())
-    normalized = arr / norm
-    return tuple(normalized.tolist())
+        return tuple(0.0 for _ in values)
+    return tuple(value / norm for value in values)
 
 
 def cosine_similarity(vec1: tuple[float, ...], vec2: tuple[float, ...]) -> float:
@@ -247,7 +245,6 @@ class FakeEmbeddingProvider:
     def _build_keyword_vectors(self) -> None:
         """Build fixed vectors for semantic keywords."""
         # Create orthogonal base vectors for different semantic concepts
-        dim = 8
         self._base_food = self._make_vector([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
         self._base_project = self._make_vector([0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
         self._base_career = self._make_vector([0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
@@ -286,11 +283,10 @@ class FakeEmbeddingProvider:
 
     def _make_vector(self, components: list[float]) -> list[float]:
         """Make an L2-normalized vector."""
-        vec = np.array(components, dtype=np.float32)
-        norm = np.linalg.norm(vec)
+        norm = math.sqrt(sum(value * value for value in components))
         if norm < 1e-10:
             return components
-        return (vec / norm).tolist()
+        return [value / norm for value in components]
 
     def _get_vector_for_text(self, text: str) -> tuple[float, ...]:
         """Get deterministic vector for text based on keyword matching."""
@@ -310,11 +306,10 @@ class FakeEmbeddingProvider:
         ]
         combined = [base[i] + variation[i] for i in range(len(base))]
         # Renormalize
-        vec = np.array(combined, dtype=np.float32)
-        norm = np.linalg.norm(vec)
+        norm = math.sqrt(sum(value * value for value in combined))
         if norm < 1e-10:
             return tuple(base)
-        return tuple((vec / norm).tolist())
+        return tuple(value / norm for value in combined)
 
     def is_available(self) -> bool:
         return True
@@ -500,10 +495,6 @@ def build_embedding_provider(config: EmbeddingConfig) -> EmbeddingProvider:
 # =============================================================================
 # Query Embedding Cache (Per spec Section 7.4)
 # =============================================================================
-
-
-from functools import lru_cache
-from typing import Callable
 
 
 @lru_cache(maxsize=256)

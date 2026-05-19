@@ -15,6 +15,23 @@ _NAMED_RELATION_PATTERNS = (
 _RELATION_ONLY_PATTERN = re.compile(r"\b(leader|sr)\b|(?<!\w)(舍友|室友|同事|朋友|客户|老板|导师)(?!\w)", re.I)
 _LOWER_ALIAS_PATTERN = re.compile(r"\b(asai|sr)\b", re.I)
 _NICKNAME_PATTERN = re.compile(r"(小宝宝|锅锅|迪克龙|体育生)")
+_NON_PERSON_REFERENCE = frozenset({
+    "claude",
+    "claude code",
+    "codex",
+    "deepseek",
+    "gemini",
+    "gpt",
+    "harness",
+    "hermes",
+    "hermes-agent",
+    "memory",
+    "minimax",
+    "openai",
+    "pareto code router",
+    "skills",
+    "train",
+})
 
 
 @dataclass(frozen=True)
@@ -37,7 +54,11 @@ class DiaryPersonCandidateScorer:
         confidence = 0.45
         reason = "weak_diary_reference"
 
-        if ref.lower() in {"leader", "sr"} or ref in {"舍友", "室友", "同事", "朋友", "客户", "老板", "导师"}:
+        if ref.lower() in _NON_PERSON_REFERENCE:
+            candidate_type = "non_person_subject"
+            confidence = 0.0
+            reason = "known_tool_or_project_reference"
+        elif ref.lower() in {"leader", "sr"} or ref in {"舍友", "室友", "同事", "朋友", "客户", "老板", "导师"}:
             candidate_type = "relation_only"
             relation_hint = ref
             confidence = 0.55

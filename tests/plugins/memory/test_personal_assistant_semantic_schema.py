@@ -142,14 +142,6 @@ class TestMemoryEmbeddingsSchema:
         )
         conn.commit()
 
-        # Get the SQL for embedding insertion
-        semantic_sql = (
-            Path(__file__)
-            .parent.parent.parent.parent
-            / "plugins" / "memory" / "personal_assistant"
-            / "004_memory_embeddings.sql"
-        ).read_text()
-
         # Extract just the embedding blob insertion part
         embedding_blob = struct.pack("<2f", 0.5, 0.5)  # Simple 2-dim vector
 
@@ -234,9 +226,8 @@ class TestVectorSerialization:
         from plugins.memory.personal_assistant.embeddings import (
             serialize_float32_l2,
             deserialize_float32_l2,
-            l2_normalize,
         )
-        import numpy as np
+        import math
 
         original = [0.3, 0.4, 0.5, 0.6]
         serialized = serialize_float32_l2(original)
@@ -244,13 +235,12 @@ class TestVectorSerialization:
 
         assert len(deserialized) == len(original)
         # Check norm is ~1.0
-        norm = np.linalg.norm(deserialized)
+        norm = math.sqrt(sum(value * value for value in deserialized))
         assert abs(norm - 1.0) < 1e-6
 
     def test_l2_normalize_preserves_direction(self):
         """L2 normalize preserves vector direction."""
         from plugins.memory.personal_assistant.embeddings import l2_normalize
-        import numpy as np
 
         vec = [3.0, 4.0]  # Classic 3-4-5 triangle
         normalized = l2_normalize(vec)

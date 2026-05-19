@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>Personal Assistant Memory Implementation Notes</title>
+</head>
+<body>
+  <h1>Personal Assistant Memory Implementation Notes</h1>
+
+  <section>
+    <h2>2026-05-19 - Train diary person candidate hardening</h2>
+    <h3>Design decisions</h3>
+    <ul>
+      <li>Diary mode now treats known tool, model, project, and technical terms such as Hermes, Train, memory, Claude Code, DeepSeek, MiniMax, Codex, and harness as non-person references.</li>
+      <li>Lowercase ASCII references are no longer accepted as diary people only because they look like aliases. They must be explicitly allowlisted or appear as the direct actor in a social-action context.</li>
+      <li>The scorer classifies known tool/project terms as <code>non_person_subject</code> instead of <code>explicit_name</code>, so tests can enforce the distinction without changing Train storage schema.</li>
+    </ul>
+
+    <h3>Spec alignment</h3>
+    <ul>
+      <li>This addresses the Train diary spec requirement that tool names and project terms must not become person candidates by default.</li>
+      <li>The change keeps existing high-confidence diary names such as <code>asai</code>, <code>sr</code>, <code>小宝宝</code>, and relation-only references such as <code>leader</code> intact.</li>
+    </ul>
+
+    <h3>Tradeoffs</h3>
+    <ul>
+      <li>A broad NLP classifier was not added. The current implementation uses deterministic rules because the spec requires this layer to be testable and not depend on an external model.</li>
+      <li>Unknown lowercase nicknames remain supported when the evidence directly says the user interacted with that exact reference, for example "和 tom 打瓦".</li>
+      <li>The embedding helper module no longer imports <code>numpy</code>. <code>numpy</code> is currently only declared under the <code>voice</code> extra, while the personal-assistant provider imports embedding helpers during normal initialization even when semantic embeddings are disabled. Pure-Python normalization keeps the default memory provider usable without silently adding a heavy base dependency.</li>
+    </ul>
+
+    <h3>Open issues</h3>
+    <ul>
+      <li>The local <code>.venv</code> initially lacked dev dependencies and <code>pip</code>; I repaired only the local environment with <code>uv sync --extra dev --frozen</code> and <code>uv pip install pytest-split</code>.</li>
+      <li>The worktree already had unrelated modifications in <code>.gitignore</code> and <code>uv.lock</code>. I did not touch or revert them.</li>
+    </ul>
+  </section>
+</body>
+</html>

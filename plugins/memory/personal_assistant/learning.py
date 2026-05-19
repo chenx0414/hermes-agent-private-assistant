@@ -369,3 +369,59 @@ def is_duplicate_content(new_content: str, existing_facts: list[Fact], threshold
             return True
 
     return False
+
+
+def extract_facts_with_llm(
+    text: str,
+    turn_number: int = 0,
+    locale: str = "en",
+    *,
+    llm_extractor: Any | None = None,
+) -> list[dict]:
+    """Extract facts using LLM with regex fallback.
+
+    Tries LLM extraction first if available. Falls back to
+    regex-based extraction on failure or if LLM is not configured.
+
+    Args:
+        text: Conversation text to extract from.
+        turn_number: Current turn number.
+        locale: User locale.
+        llm_extractor: Optional LLMExtractor instance.
+
+    Returns:
+        List of fact dicts in provider format.
+    """
+    facts: list[dict] = []
+
+    # Try LLM extraction first
+    if llm_extractor is not None and llm_extractor.is_available():
+        try:
+            llm_facts = llm_extractor.extract_facts(text, locale=locale)
+            for lf in llm_facts:
+                content_zh = lf.get("content_zh", "")
+                content_en = lf.get("content_en", "")
+                if not content_zh and not content_en:
+                    continue
+
+                facts.append({
+                    "content": {
+                        "en": content_en or content_zh,
+                        "zh": content_zh or content_en,
+                    },
+                    "category": lf.get("category_code", "personal_basic"),
+                    "tags": ["extracted", "llm"],
+                    "trust_score": lf.get("confidence", 0.5),
+                    "source_turn": turn_number,
+                })
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning(
+                "LLM extraction failed, falling back to regex: %s", e
+            )
+
+    # Fall back to regex extraction if LLM produced nothing
+    if not facts:
+        facts = extract_facts_from_text(text, turn_number, locale)
+
+    return facts

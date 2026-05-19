@@ -17,7 +17,7 @@ from .i18n import (
     resolve,
     auto_detect_locale,
 )
-from .learning import extract_facts_from_text, is_duplicate_content, infer_category_from_keywords
+from .learning import extract_facts_from_text, extract_facts_with_llm, is_duplicate_content, infer_category_from_keywords
 from .learning_general import extract_general_facts
 from .profile import Fact, FactType, UserProfile
 from .repositories import (
@@ -82,6 +82,8 @@ class PersonalAssistantProvider(MemoryProvider):
         self._persona_repo: Optional[PersonaRepository] = None
         self._persona_context_builder: Optional[PersonaContextBuilder] = None
         self._persona_enabled: bool = True
+        # LLM-powered extraction
+        self._llm_extractor: Any = None
 
     @property
     def name(self) -> str:
@@ -136,6 +138,21 @@ class PersonalAssistantProvider(MemoryProvider):
                 self._locale = kwargs["locale"]
             else:
                 self._locale = auto_detect_locale()
+
+            # Initialize LLM extractor (non-fatal if unavailable)
+            try:
+                from .llm_client import create_llm_client
+                from .llm_extractor import LLMExtractor
+                llm_client = create_llm_client()
+                if llm_client is not None:
+                    self._llm_extractor = LLMExtractor(llm_client)
+                    logger.info("LLM extractor initialized")
+                else:
+                    logger.debug("No LLM provider configured, using regex-only extraction")
+            except Exception as e:
+                logger.debug("LLM extractor not available: %s", e)
+                self._llm_extractor = None
+
             self._initialized = True
             logger.info(
                 "PersonalAssistantProvider initialized at %s (locale: %s)",
@@ -1656,7 +1673,10 @@ class PersonalAssistantProvider(MemoryProvider):
         # Extract person facts only if no general facts were extracted
         # This avoids duplicate Owner/habit entries for sentences already handled by general learning
         if not general_facts:
-            facts = extract_facts_from_text(user_content, self._turn_count, self._locale)
+            facts = extract_facts_with_llm(
+                user_content, self._turn_count, self._locale,
+                llm_extractor=self._llm_extractor,
+            )
             for fact_data in facts:
                 category_code = fact_data["category"]
 

@@ -1,4 +1,7 @@
-"""TrainPersonResolver - person candidate extraction and resolution for Train."""
+"""TrainPersonResolver - person candidate extraction and resolution for Train.
+
+Per spec section 9: must reuse existing persons/aliases and detect ambiguity.
+"""
 
 from __future__ import annotations
 
@@ -19,7 +22,6 @@ _ORGANIZATIONS = frozenset({
     "搜狐", "阿里巴巴", "腾讯", "百度", "字节跳动",
     "OpenAI", "Google", "Microsoft", "Apple", "Amazon", "Anthropic",
 })
-# Common Chinese phrases that look like names but aren't
 _NON_NAME_STOP_WORDS = frozenset({
     "今天天气", "天气不错", "天气预报", "搜索引擎", "人工智能",
     "机器学习", "深度学习", "神经网络", "数据分析",
@@ -41,6 +43,16 @@ _NON_NAME_STOP_WORDS = frozenset({
 
 
 class TrainPersonResolver:
+    """Extract and resolve person references from evidence.
+
+    When conn is provided, queries existing persons/person_aliases to:
+    - Reuse existing persons (exact display_name/alias match) → resolved
+    - Detect ambiguous references → ambiguous
+    - Flag unresolved new candidates → new_candidate
+    """
+
+    def __init__(self, conn: Any = None) -> None:
+        self.conn = conn
 
     def _classify_reference(self, text: str) -> str:
         stripped = text.strip()
@@ -58,7 +70,47 @@ class TrainPersonResolver:
             return "explicit_name"
         return "unknown"
 
-    def extract_references(self, evidence: EvidenceSpan) -> list[PersonCandidate]:
+    def _resolve_against_db(self, raw_ref: str, owner_user_id: int) -> tuple[str, int, float, str]:
+        """Query existing persons and aliases to resolve a reference.
+
+        Returns (resolution_status, resolved_person_id, confidence, reason).
+        """
+        if self.conn is None or owner_user_id <= 0:
+            return ("new_candidate", 0, 0.0, "")
+
+        ref_lower = raw_ref.lower().strip()
+
+        # Step 1: Check persons.display_name or persons.nickname exact match
+        cur = self.conn.execute(
+            "SELECT id, display_name, nickname FROM persons WHERE owner_user_id = ? AND (LOWER(display_name) = ? OR LOWER(nickname) = ?)",
+            (owner_user_id, ref_lower, ref_lower),
+        )
+        rows = cur.fetchall()
+
+        if len(rows) == 1:
+            return ("resolved", rows[0]["id"], 0.95, f"display_name exact match: {rows[0]['display_name']}")
+
+        # Step 2: Check person_aliases table
+        cur = self.conn.execute(
+            "SELECT pa.person_id, p.display_name FROM person_aliases pa JOIN persons p ON p.id = pa.person_id WHERE p.owner_user_id = ? AND LOWER(pa.alias) = ?",
+            (owner_user_id, ref_lower),
+        )
+        alias_rows = cur.fetchall()
+
+        if len(alias_rows) == 1:
+            return ("resolved", alias_rows[0]["person_id"], 0.9, f"alias exact match: {alias_rows[0]['display_name']}")
+        if len(alias_rows) > 1:
+            return ("ambiguous", 0, 0.0, f"Multiple persons share this alias")
+
+        # Step 3: Multiple display_name matches → ambiguous
+        if len(rows) > 1:
+            return ("ambiguous", 0, 0.0, "Multiple persons match this name")
+
+        return ("new_candidate", 0, 0.0, "")
+
+    def extract_references(
+        self, evidence: EvidenceSpan, owner_user_id: int = 0,
+    ) -> list[PersonCandidate]:
         text = evidence.evidence_text
         candidates: list[PersonCandidate] = []
         seen: set[str] = set()
@@ -81,14 +133,25 @@ class TrainPersonResolver:
         result: list[PersonCandidate] = []
         for raw_ref, _ in candidates:
             ctype = self._classify_reference(raw_ref)
-            if ctype in ("pronoun", "relation_only", "project_actor", "organization"):
-                rs = "skipped"
+
+            if ctype in ("pronoun", "project_actor"):
+                rs, pid, conf, reason = "skipped", 0, 0.0, ""
+            elif ctype == "organization":
+                rs, pid, conf, reason = "skipped", 0, 0.0, ""
+            elif ctype == "relation_only":
+                rs, pid, conf, reason = "skipped", 0, 0.0, ""
             elif ctype == "unknown":
-                rs = "insufficient"
+                rs, pid, conf, reason = "insufficient", 0, 0.0, ""
             else:
-                rs = "new_candidate"
+                rs, pid, conf, reason = self._resolve_against_db(raw_ref, owner_user_id)
+
             result.append(PersonCandidate(
-                raw_reference=raw_ref, normalized_reference=raw_ref.lower().strip(),
-                candidate_type=ctype, resolution_status=rs,
+                raw_reference=raw_ref,
+                normalized_reference=raw_ref.lower().strip(),
+                candidate_type=ctype,
+                resolution_status=rs,
+                resolved_person_id=pid,
+                confidence=conf,
+                decision_reason=reason,
             ))
         return result

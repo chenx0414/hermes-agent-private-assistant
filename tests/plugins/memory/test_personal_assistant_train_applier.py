@@ -20,6 +20,17 @@ def db_setup():
         base_dir = Path(__file__).parents[3] / "plugins" / "memory" / "personal_assistant"
         conn.executescript((base_dir / "001_init_memory_schema.sql").read_text())
         conn.executescript((base_dir / "005_general_memory_subjects.sql").read_text())
+        # Add columns that provider._ensure_general_memory_subjects_schema adds inline
+        for alter_sql in (
+            "ALTER TABLE memory_streams ADD COLUMN subject_kind TEXT NOT NULL DEFAULT 'person'",
+            "ALTER TABLE memory_streams ADD COLUMN memory_subject_id INTEGER",
+            "ALTER TABLE memory_streams ADD COLUMN context_json TEXT NOT NULL DEFAULT '{}'",
+        ):
+            try:
+                conn.execute(alter_sql)
+            except Exception:
+                pass
+        conn.executescript((base_dir / "006_general_memory_view_columns.sql").read_text())
         conn.executescript((base_dir / "010_memory_train.sql").read_text())
         conn.commit()
         from plugins.memory.personal_assistant.repositories import AppUserRepository

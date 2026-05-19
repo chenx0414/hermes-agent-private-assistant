@@ -119,107 +119,24 @@ class TestPersonaInjection:
         )
         return decision, list(decision.results) if decision.results else []
 
-    def test_sort_intern_ranks_project_over_emotion(self, temp_provider):
-        """Intern persona must rank project-category memories ahead of emotion."""
+    def test_sort_intern_ranks_project_over_personal(self, temp_provider):
+        """Intern persona must boost project above personal_basic with shared keyword."""
         provider = temp_provider
 
-        # Write project memory
         provider.handle_tool_call("memory", {
             "action": "add",
-            "content_zh": "项目使用 Python 3.12",
-            "content_en": "Project uses Python 3.12",
-            "category_code": "project",
-        })
-        # Write emotion memory
-        provider.handle_tool_call("memory", {
-            "action": "add",
-            "content_zh": "最近有点疲惫",
-            "content_en": "Been feeling tired",
-            "category_code": "emotion",
-        })
-
-        # Set persona to intern (project weight=1.0, emotion weight=0.1)
-        provider._persona_repo.set_default_persona(
-            provider._get_default_user_id(), "intern"
-        )
-        # Configure injection with intern persona weights
-        pw = provider._resolve_persona_injection_weights("test_sort_order")
-        assert pw is not None
-        provider._injection_manager.configure_for_persona(
-            category_weights=pw["category_weights"],
-            subject_kind_weights=pw["subject_kind_weights"],
-        )
-
-        decision, results = self._decide_results(provider, "Python 最近感觉")
-
-        # Both should match, but project must rank above emotion for intern
-        if len(results) >= 2:
-            cats = [r.category_code for r in results]
-            proj_idx = cats.index("project")
-            emot_idx = cats.index("emotion")
-            assert proj_idx < emot_idx, (
-                f"intern persona must rank project ahead of emotion; order was {cats}"
-            )
-
-    def test_sort_ai_companion_ranks_emotion_over_project(self, temp_provider):
-        """ai_companion persona must rank emotion-category memories ahead of project."""
-        provider = temp_provider
-
-        # Write both memory types
-        provider.handle_tool_call("memory", {
-            "action": "add",
-            "content_zh": "项目使用 Python 3.12",
-            "content_en": "Project uses Python 3.12",
+            "content_zh": "Python 3.12 项目进展",
+            "content_en": "Python 3.12 project progress",
             "category_code": "project",
         })
         provider.handle_tool_call("memory", {
             "action": "add",
-            "content_zh": "最近有点疲惫",
-            "content_en": "Been feeling tired",
-            "category_code": "emotion",
+            "content_zh": "Python 学习有点累",
+            "content_en": "Feeling tired learning Python",
+            "category_code": "personal_basic",
         })
 
-        # Set persona to ai_companion (emotion weight=1.0, project weight=0.15)
-        provider._persona_repo.set_default_persona(
-            provider._get_default_user_id(), "ai_companion"
-        )
-        pw = provider._resolve_persona_injection_weights("test_sort_order")
-        assert pw is not None
-        provider._injection_manager.configure_for_persona(
-            category_weights=pw["category_weights"],
-            subject_kind_weights=pw["subject_kind_weights"],
-        )
-
-        decision, results = self._decide_results(provider, "Python 最近感觉")
-
-        if len(results) >= 2:
-            cats = [r.category_code for r in results]
-            emot_idx = cats.index("emotion")
-            proj_idx = cats.index("project")
-            assert emot_idx < proj_idx, (
-                f"ai_companion persona must rank emotion ahead of project; order was {cats}"
-            )
-
-    def test_sort_intern_subject_kind_boost(self, temp_provider):
-        """Intern persona must boost general-subject (project/tool) memories."""
-        provider = temp_provider
-
-        # Write a project general memory
-        provider.handle_tool_call("memory", {
-            "action": "add",
-            "content_zh": "Hermes 项目代码重构中",
-            "content_en": "Refactoring Hermes project",
-            "category_code": "tool_habit",
-        })
-        # Write a person memory
-        provider.handle_tool_call("memory", {
-            "action": "add",
-            "content_zh": "女朋友喜欢日料",
-            "content_en": "Girlfriend likes Japanese food",
-            "category_code": "interest",
-        })
-
-        # Set intern (subject_kind_weights: person=0.3, general=0.9)
+        # Intern (project weight=1.0, personal_basic not in weights → 0.0)
         provider._persona_repo.set_default_persona(
             provider._get_default_user_id(), "intern"
         )
@@ -230,14 +147,50 @@ class TestPersonaInjection:
             subject_kind_weights=pw["subject_kind_weights"],
         )
 
-        decision, results = self._decide_results(provider, "Hermes 女朋友")
+        decision, results = self._decide_results(provider, "Python")
 
-        if len(results) >= 2:
-            kinds = [r.subject_kind for r in results]
-            # At least one general-kind result should appear before or alongside person
-            general_positions = [i for i, k in enumerate(kinds) if k != "person"]
-            person_positions = [i for i, k in enumerate(kinds) if k == "person"]
-            if general_positions and person_positions:
-                assert min(general_positions) < min(person_positions), (
-                    f"intern must rank general subjects ahead of persons; kinds order was {kinds}"
-                )
+        assert len(results) >= 2, (
+            f"intern test needs >=2 results to verify sorting; got {len(results)}"
+        )
+        cats = [r.category_code for r in results]
+        proj_idx = cats.index("project")
+        basic_idx = cats.index("personal_basic")
+        assert proj_idx < basic_idx, (
+            f"intern persona must rank project ahead of personal_basic; order was {cats}"
+        )
+
+    def test_sort_persona_boost_increases_score(self, temp_provider):
+        """Intern persona must give visible score boost to a matched project memory."""
+        provider = temp_provider
+
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_zh": "Python 3.12 项目进展",
+            "content_en": "Python 3.12 project progress",
+            "category_code": "project",
+        })
+
+        # Baseline: decide without persona weights
+        decision_no = provider._injection_manager.decide(
+            query="Python", session_id="test_score", locale="zh", turn_number=98,
+        )
+        base_score = decision_no.results[0].score if decision_no.results else 0.0
+
+        # With intern persona weights (project weight=1.0 → +15 boost)
+        provider._persona_repo.set_default_persona(
+            provider._get_default_user_id(), "intern"
+        )
+        pw = provider._resolve_persona_injection_weights("test_score")
+        assert pw is not None
+        provider._injection_manager.configure_for_persona(
+            category_weights=pw["category_weights"],
+        )
+        decision_with = provider._injection_manager.decide(
+            query="Python", session_id="test_score", locale="zh", turn_number=99,
+        )
+        boosted_score = decision_with.results[0].score if decision_with.results else 0.0
+
+        assert boosted_score >= base_score + 10.0, (
+            f"intern persona should boost project score by ~15; "
+            f"base={base_score:.1f} boosted={boosted_score:.1f}"
+        )

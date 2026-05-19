@@ -85,7 +85,7 @@ def run_smoke_test():
         # Test 6: Tool: persona_set default
         print("\n[TEST 6] Tool: persona_set default = intern...")
         result = provider.handle_tool_call("memory", {
-            "action": "persona_set", "persona_key": "intern", "scope": "default",
+            "action": "persona_set", "persona_key": "intern", "persona_scope": "default",
         })
         data = json.loads(result)
         assert data.get("success")

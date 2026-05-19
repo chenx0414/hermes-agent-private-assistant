@@ -191,7 +191,7 @@ class TestMemoryCandidateRepositoryReviewMethods:
         ev = evidence_repo.create(run_id=run["run_id"], source_id=src_id,
                                   evidence_hash="hashabc", evidence_text="I love sushi",
                                   occurred_at="2026-01-01")
-        cand = memory_candidate_repo.create(
+        memory_candidate_repo.create(
             run_id=run["run_id"], evidence_id=ev["id"],
             category_code="food_preference", content_json={"zh": "我喜欢吃三文鱼"},
             write_action="create_stream", confidence=0.85,
@@ -288,3 +288,71 @@ class TestMemoryCandidateRepositoryReviewMethods:
             assert content["zh"] == "新内容已修正"
             assert updated["decision_reason"] == "人工修正"
             c.close()
+
+
+def test_apply_approved_only_applies_human_approved_low_confidence_candidate():
+    """approved_only applies approved review candidates even when original confidence was low."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db = Path(tmpdir) / "approved_only.db"
+        from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
+
+        provider = PersonalAssistantProvider(storage_path=str(db))
+        provider.initialize(session_id="train-review-apply", locale="zh")
+        try:
+            owner = provider._user_repo.get_or_create(username="owner", display_name="Owner")
+            run = provider._train_run_repo.create(
+                "tr_approved_low_confidence",
+                owner["id"],
+                "/tmp/review",
+                "diary",
+                config_json={"mode": "diary"},
+            )
+            source = provider._train_source_repo.create(
+                run_id=run["run_id"],
+                source_uri="/tmp/review/2026-05-19.md",
+                source_kind="file",
+                parser_type="markdown",
+            )
+            evidence = provider._train_evidence_repo.create(
+                run_id=run["run_id"],
+                source_id=source["id"],
+                evidence_hash="approved-low-confidence",
+                evidence_text="人工确认：我最近在练钢琴。",
+                occurred_at="2026-05-19",
+            )
+            candidate = provider._train_memory_candidate_repo.create(
+                run_id=run["run_id"],
+                evidence_id=evidence["id"],
+                category_code="interest",
+                content_json={"zh": "我最近在练钢琴"},
+                write_action="needs_review",
+                confidence=0.1,
+                decision_status="needs_review",
+            )
+
+            approve = json.loads(provider.handle_tool_call("memory", {
+                "action": "train_candidate_approve",
+                "candidate_id": candidate["id"],
+                "reason": "人工核对后确认",
+            }))
+            assert approve["success"] is True
+
+            applied = json.loads(provider.handle_tool_call("memory", {
+                "action": "train_apply",
+                "run_id": run["run_id"],
+                "approved_only": True,
+            }))
+
+            assert applied["success"] is True
+            assert applied["applied"] == 1
+
+            imports = provider._train_import_repo.list_by_run(run["run_id"])
+            assert [row["candidate_id"] for row in imports] == [candidate["id"]]
+
+            summaries = [
+                row["summary"]
+                for row in provider._conn.execute("SELECT summary FROM memory_versions").fetchall()
+            ]
+            assert summaries == ["我最近在练钢琴"]
+        finally:
+            provider.shutdown()

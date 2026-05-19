@@ -9,7 +9,10 @@ import hashlib
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .train_models import MemoryCandidate
 
 
 def _generate_run_id() -> str:
@@ -489,7 +492,8 @@ def action_train_apply(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
         cand_pairs = matched_pairs
 
     # Step 2: Apply planner to filter safe candidates (planner is a filter, no new objects)
-    plan = TrainPlanner().plan([c for c, _ in cand_pairs])
+    planner_threshold = 0.0 if approved_only else 0.5
+    plan = TrainPlanner().plan([c for c, _ in cand_pairs], safe_threshold=planner_threshold)
     # plan.safe_to_apply is the filtered list; use id() set to avoid broken zip logic
     safe_ids = {id(c) for c in plan.safe_to_apply}
     safe_pairs = [(c, cid) for c, cid in cand_pairs if id(c) in safe_ids]

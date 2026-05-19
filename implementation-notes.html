@@ -35,5 +35,25 @@
       <li>The worktree already had unrelated modifications in <code>.gitignore</code> and <code>uv.lock</code>. I did not touch or revert them.</li>
     </ul>
   </section>
+
+  <section>
+    <h2>2026-05-19 - Train approved-only review apply threshold</h2>
+    <h3>Design decisions</h3>
+    <ul>
+      <li><code>train_apply(approved_only=True)</code> now treats human <code>approved</code> / <code>edited</code> candidates as already reviewed for confidence-threshold purposes.</li>
+      <li>The default apply path still uses the normal planner threshold, so unreviewed low-confidence candidates remain blocked or routed to review.</li>
+    </ul>
+
+    <h3>Spec alignment</h3>
+    <ul>
+      <li>This follows <code>Train原计划补齐_spec.md</code> Phase E: <code>train apply --approved-only</code> should write only candidates whose <code>decision_status</code> is <code>approved</code> or <code>edited</code>.</li>
+      <li>The audit chain continues to record the original train candidate id in <code>memory_train_imports</code>.</li>
+    </ul>
+
+    <h3>Tradeoffs</h3>
+    <ul>
+      <li>The fix lowers only the planner confidence threshold for the approved-only path instead of bypassing the planner entirely. This keeps write-action safety categories intact while honoring explicit human review.</li>
+    </ul>
+  </section>
 </body>
 </html>

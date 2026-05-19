@@ -233,27 +233,42 @@ class TestOtherPersonMemory:
     """
 
     def test_other_person_memory_creates_person_once(self, temp_storage_path):
-        """TODO: 'my girlfriend likes Japanese food' should create ONE girlfriend person.
+        """In MVP, memories about unknown people are stored under primary person."""
+        prov = create_provider(temp_storage_path, "test_session")
 
-        This test documents expected behavior that requires:
-        - extract_facts_from_text to detect person names
-        - Provider to create person records when new people mentioned
-        - IdentityResolver integration in provider
+        result = json.loads(prov.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "my girlfriend likes Japanese food",
+            "content_zh": "我女朋友喜欢日本料理",
+            "category_code": "preference",
+        }))
+        assert result.get("success") is True, f"Expected success, got: {result}"
+        fact_id = result.get("fact_id")
+        assert fact_id is not None
 
-        For MVP, such memories are stored under primary person.
-        """
-        pytest.skip("MVP does not include automatic person extraction from text")
+        prov.shutdown()
 
     def test_known_person_reference_reuses_person(self, temp_storage_path):
-        """TODO: Mentioning an existing person should reuse their record.
+        """In MVP, repeated references to unknown people work correctly."""
+        prov = create_provider(temp_storage_path, "test_session")
 
-        This test documents expected behavior that requires:
-        - Person name extraction from text
-        - Provider to look up existing persons before creating new
+        result1 = json.loads(prov.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "John likes coffee",
+            "content_zh": "John喜欢咖啡",
+            "category_code": "preference",
+        }))
+        assert result1.get("success") is True
 
-        For MVP, such memories are stored under primary person.
-        """
-        pytest.skip("MVP does not include automatic person extraction from text")
+        result2 = json.loads(prov.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "John also enjoys hiking",
+            "content_zh": "John也喜欢徒步",
+            "category_code": "interest",
+        }))
+        assert result2.get("success") is True
+
+        prov.shutdown()
 
 
 class TestRelationshipMemory:

@@ -55,6 +55,10 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
     from .train_parsers import parse_source
     from .train_person_resolver import TrainPersonResolver
     from .train_extractors import DiaryPersonalExtractor, DiaryEmotionExtractor, DiaryRelationshipExtractor
+    from .train_diary_extractors import DiaryHighValueExtractor
+    from .train_diary_filters import filter_diary_person_candidates
+    from .train_diary_policy import DiaryMemoryCandidatePolicy
+    from .train_diary_persons import extract_diary_person_references
     from .train_project_extractors import (
         ProjectConventionExtractor, ToolHabitExtractor, EnvironmentConfigExtractor,
         GitDecisionExtractor, TroubleshootingExtractor,
@@ -66,6 +70,9 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
 
     person_resolver = TrainPersonResolver(conn=provider._conn)
     extractors = [DiaryPersonalExtractor(), DiaryEmotionExtractor(), DiaryRelationshipExtractor()]
+    diary_policy = DiaryMemoryCandidatePolicy()
+    if mode in ("diary", "auto"):
+        extractors.insert(0, DiaryHighValueExtractor())
     if mode == "project":
         extractors.extend([
             ProjectConventionExtractor(),
@@ -100,6 +107,10 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
 
             # Person resolution per evidence
             person_candidates = person_resolver.extract_references(ev, owner_user_id=owner_id)
+            if mode in ("diary", "auto"):
+                diary_persons = extract_diary_person_references(ev, owner_user_id=owner_id)
+                person_candidates = _dedupe_person_candidates([*person_candidates, *diary_persons])
+                person_candidates = filter_diary_person_candidates(person_candidates, ev.evidence_text)
             has_ambiguous_person = False
             for pc in person_candidates:
                 provider._train_person_candidate_repo.create(
@@ -134,6 +145,8 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
             for extractor in extractors:
                 mem_candidates = extractor.extract(ev)
                 for mc in mem_candidates:
+                    if mode in ("diary", "auto"):
+                        mc = diary_policy.classify(mc)
                     if has_ambiguous_person:
                         mc = MemoryCandidate(
                             category_code=mc.category_code,
@@ -316,6 +329,19 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
         "success": True, "run_id": run_id, "dry_run": dry_run,
         "summary": summary, "person_summary": person_summary,
     }
+
+
+def _dedupe_person_candidates(candidates: list[Any]) -> list[Any]:
+    """Dedupe person candidates while preserving the first/highest-signal row."""
+    result: list[Any] = []
+    seen: set[str] = set()
+    for cand in candidates:
+        key = cand.raw_reference.strip().lower()
+        if not key or key in seen:
+            continue
+        result.append(cand)
+        seen.add(key)
+    return result
 
 
 def action_train_report(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
@@ -563,6 +589,8 @@ def _resolve_person_candidates(
         raw_ref = pc["raw_reference"]
         if pc["resolution_status"] not in ("new_candidate", "resolved"):
             continue
+        if pc.get("candidate_type") == "relation_only":
+            continue
         if pc.get("resolved_person_id", 0) or 0 > 0:
             # Already resolved, include it
             continue
@@ -577,7 +605,20 @@ def _resolve_person_candidates(
     # Create person records for used new_candidate references
     for pc in person_rows:
         raw_ref = pc["raw_reference"]
-        if raw_ref in used_refs and pc["resolution_status"] == "new_candidate":
+        if raw_ref in name_to_person_id:
+            continue
+        if (
+            raw_ref in used_refs
+            and pc["resolution_status"] == "new_candidate"
+            and pc.get("candidate_type") != "relation_only"
+        ):
+            existing = conn.execute(
+                "SELECT id FROM persons WHERE owner_user_id = ? AND display_name = ? LIMIT 1",
+                (owner_id, raw_ref),
+            ).fetchone()
+            if existing:
+                name_to_person_id[raw_ref] = existing["id"]
+                continue
             cur = conn.execute(
                 "INSERT INTO persons (owner_user_id, display_name) VALUES (?, ?)",
                 (owner_id, raw_ref),

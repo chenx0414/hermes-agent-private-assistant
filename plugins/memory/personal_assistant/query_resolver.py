@@ -119,7 +119,9 @@ _CATEGORY_KEYWORDS = {
     "habit": {"习惯", "每天", "经常", "作息", "habit", "routine", "usually"},
     "goal": {"目标", "想要", "打算", "希望", "goal", "want", "plan"},
     "health": {"健康", "睡眠", "运动", "身体", "health", "sleep", "workout"},
+    "emotion": {"情绪", "心情", "焦虑", "压力", "疲惫", "难过", "emotion", "mood", "anxious"},
     "career": {"职业", "工作", "岗位", "技能", "career", "job", "skill"},
+    "tool_habit": {"工具", "模型", "命令", "脚本", "deepseek", "minimax", "claude code", "tool", "model", "command"},
     "personal_basic": {"生日", "名字", "住址", "基本", "name", "birthday", "profile"},
 }
 

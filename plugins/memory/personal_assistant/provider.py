@@ -84,6 +84,8 @@ class PersonalAssistantProvider(MemoryProvider):
         self._persona_enabled: bool = True
         # LLM-powered extraction
         self._llm_extractor: Any = None
+        # Conversation log (ground truth archive)
+        self._conv_log_enabled: bool = False
 
     @property
     def name(self) -> str:
@@ -216,6 +218,9 @@ class PersonalAssistantProvider(MemoryProvider):
 
         # Initialize persona system
         self._init_persona_system()
+
+        # Initialize conversation log (ground truth archive)
+        self._init_conversation_log()
 
         # Initialize opportunity system (degraded mode if fails per spec section 13.1)
         self._init_opportunity_system()
@@ -379,6 +384,85 @@ class PersonalAssistantProvider(MemoryProvider):
             self._persona_repo = None
             self._persona_context_builder = None
             self._persona_enabled = False
+
+    def _init_conversation_log(self) -> None:
+        """Initialize conversation log schema (non-fatal)."""
+        try:
+            from pathlib import Path
+            schema_path = Path(__file__).parent / "012_conversation_logs.sql"
+            if schema_path.exists():
+                with open(schema_path) as f:
+                    self._conn.executescript(f.read())
+                self._conn.commit()
+                self._conv_log_enabled = True
+                logger.debug("Conversation log schema initialized")
+        except Exception as e:
+            logger.debug("Conversation log schema init failed: %s", e)
+            self._conv_log_enabled = False
+
+    def _log_conversation_turn(
+        self,
+        role: str,
+        content: str,
+        *,
+        turn_number: int = 0,
+        tool_name: str | None = None,
+        tool_call_id: str | None = None,
+        metadata: dict | None = None,
+    ) -> None:
+        """Store a raw conversation message in the log."""
+        if not self._conv_log_enabled:
+            return
+        try:
+            import json
+            self._conn.execute(
+                """INSERT INTO conversation_logs
+                   (session_id, turn_number, role, content, tool_name, tool_call_id, metadata_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    self._session_id,
+                    turn_number,
+                    role,
+                    content[:8000] if content else "",
+                    tool_name,
+                    tool_call_id,
+                    json.dumps(metadata or {}, ensure_ascii=False),
+                ),
+            )
+            self._conn.commit()
+        except Exception as e:
+            logger.debug("Failed to log conversation turn: %s", e)
+
+    def _get_recent_context(self, limit: int = 5) -> str:
+        """Get recent conversation context for session-start injection.
+
+        Returns formatted string of recent memories/summaries.
+        """
+        if not self._conv_log_enabled:
+            return ""
+        try:
+            cursor = self._conn.execute(
+                """SELECT role, content, created_at FROM conversation_logs
+                   WHERE session_id = ?
+                   ORDER BY turn_number DESC, id DESC
+                   LIMIT ?""",
+                (self._session_id, limit * 2),
+            )
+            rows = cursor.fetchall()
+            if not rows:
+                return ""
+
+            parts = ["<recent-context>"]
+            parts.append("Recent conversation highlights:")
+            for row in reversed(rows):
+                role = row["role"] or "unknown"
+                content = (row["content"] or "")[:200]
+                if content.strip():
+                    parts.append(f"- [{role}] {content}")
+            parts.append("</recent-context>")
+            return "\n".join(parts)
+        except Exception:
+            return ""
 
     def _ensure_opportunity_action_schema(self) -> None:
         """Ensure memory_opportunity_actions table exists.
@@ -953,6 +1037,63 @@ class PersonalAssistantProvider(MemoryProvider):
         person = self._person_repo.get_by_id(person_id)
         return person["owner_user_id"] if person else 1
 
+    def _check_content_dedup(self, stream_id: int, new_content: dict) -> dict | None:
+        """Check if new content duplicates an existing version in the stream.
+
+        Returns a dict with version_id if duplicate found, or None.
+        Uses Jaccard similarity on word sets for efficient comparison.
+        """
+        try:
+            versions = self._version_repo.get_by_stream(stream_id, limit=10)
+            if not versions:
+                return None
+
+            new_en = (new_content.get("en") or "").lower()
+            new_zh = (new_content.get("zh") or "").lower()
+            new_words = set(new_en.split()) | set(new_zh)
+
+            if len(new_words) < 2:
+                return None
+
+            for version in versions:
+                value_json = version.get("value_json")
+                if isinstance(value_json, str):
+                    import json
+                    try:
+                        value_json = json.loads(value_json)
+                    except json.JSONDecodeError:
+                        continue
+
+                if not isinstance(value_json, dict):
+                    continue
+
+                existing_content = value_json.get("content", {})
+                existing_en = (existing_content.get("en") or "").lower()
+                existing_zh = (existing_content.get("zh") or "").lower()
+                existing_words = set(existing_en.split()) | set(existing_zh)
+
+                if not existing_words:
+                    continue
+
+                intersection = len(new_words & existing_words)
+                union = len(new_words | existing_words)
+                similarity = intersection / union if union > 0 else 0
+
+                # High similarity = duplicate
+                if similarity > 0.7:
+                    return {"version_id": version["id"], "similarity": similarity}
+
+                # Substring containment
+                if new_en and (new_en in existing_en or existing_en in new_en):
+                    return {"version_id": version["id"], "similarity": 1.0}
+                if new_zh and (new_zh in existing_zh or existing_zh in new_zh):
+                    return {"version_id": version["id"], "similarity": 1.0}
+
+        except Exception as e:
+            logger.debug("Content dedup check failed: %s", e)
+
+        return None
+
     def _save_fact_via_repositories(
         self,
         content: dict,
@@ -1038,7 +1179,41 @@ class PersonalAssistantProvider(MemoryProvider):
         title = content.get("en", content.get("zh", ""))
         stream = self._get_or_create_stream(subject_person_id, category_code, title)
 
-        # Prepare value_json
+        # Check for content-level duplicate in existing stream
+        dedup_result = self._check_content_dedup(stream["id"], content)
+        if dedup_result:
+            # Add as updated version of existing stream
+            value_json = {
+                "content": content,
+                "tags": tags,
+                "trust_score": trust_score,
+                "source_turn": source_turn,
+                "dedup_source_version_id": dedup_result["version_id"],
+                "is_dedup_update": True,
+            }
+
+            version = self._version_repo.add(
+                stream_id=stream["id"],
+                operation="update",
+                value_json=value_json,
+                summary=title,
+                confidence=trust_score,
+                source_type="dedup_merge",
+                observed_at=datetime.now().isoformat(),
+            )
+
+            self._sync_fts_for_stream(stream["id"])
+            self._sync_semantic_for_stream(stream["id"])
+
+            return {
+                "success": True,
+                "fact_id": str(version["id"]),
+                "stream_id": stream["id"],
+                "dedup": True,
+                "dedup_source_version_id": dedup_result["version_id"],
+            }
+
+        # Prepare value_json for new stream version
         value_json = {
             "content": content,
             "tags": tags,
@@ -1323,6 +1498,7 @@ class PersonalAssistantProvider(MemoryProvider):
 
         Per spec section 9: appends <persona-context> and
         <persona-baseline-memory> blocks when persona is enabled.
+        Also injects <recent-context> from conversation log at session start.
         """
         if not self._initialized:
             return ""
@@ -1333,21 +1509,31 @@ class PersonalAssistantProvider(MemoryProvider):
             fact_count=len(facts),
         )
 
+        parts = [base]
+
+        # Inject recent conversation context (surface function)
+        recent = self._get_recent_context(limit=5)
+        if recent:
+            parts.append(recent)
+
         # Append persona context if enabled
         if self._persona_enabled and self._persona_repo is not None:
             try:
                 sid = session_id or self._session_id
                 owner_id = self._get_default_user_id()
                 if owner_id is not None:
-                    # Get effective persona
                     effective = self._persona_repo.get_effective_persona(
                         owner_id, sid
                     )
                     if effective is not None:
                         persona_key = effective["persona_key"]
                         profile = get_builtin_profile(persona_key)
+                        if profile is None:
+                            # Try DB for custom personas
+                            db_persona = self._persona_repo.get_persona(persona_key)
+                            if db_persona is not None:
+                                profile = _profile_from_db(db_persona)
                         if profile is not None:
-                            # Merge with style overrides
                             overrides = self._persona_repo.get_style_overrides(
                                 owner_id, persona_key
                             )
@@ -1363,11 +1549,11 @@ class PersonalAssistantProvider(MemoryProvider):
                                     )
                                 )
                                 if persona_block:
-                                    return base + "\n\n" + persona_block
+                                    parts.append(persona_block)
             except Exception as e:
                 logger.debug("Persona context injection failed: %s", e)
 
-        return base
+        return "\n\n".join(parts)
 
     def _resolve_persona_injection_weights(
         self, session_id: str
@@ -1634,6 +1820,11 @@ class PersonalAssistantProvider(MemoryProvider):
         """Extract facts from conversation turn and store them via repositories."""
         if not self._initialized or not user_content:
             return
+
+        # Store raw conversation as ground truth
+        self._log_conversation_turn("user", user_content, turn_number=self._turn_count)
+        if assistant_content:
+            self._log_conversation_turn("assistant", assistant_content, turn_number=self._turn_count)
 
         user_id = session_id or self._session_id
 

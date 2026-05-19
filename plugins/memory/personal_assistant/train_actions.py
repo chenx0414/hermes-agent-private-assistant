@@ -46,6 +46,7 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
     )
     provider._train_run_repo.update_status(run_id, "scanning")
 
+    from .train_models import MemoryCandidate
     from .train_scanner import TrainScanner
     from .train_parsers import parse_source
     from .train_person_resolver import TrainPersonResolver
@@ -83,6 +84,7 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
 
             # Person resolution per evidence
             person_candidates = person_resolver.extract_references(ev, owner_user_id=owner_id)
+            has_ambiguous_person = False
             for pc in person_candidates:
                 provider._train_person_candidate_repo.create(
                     run_id=run_id, evidence_id=ev_record["id"],
@@ -107,13 +109,28 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
                     person_summary["new_candidates"] += 1
                 elif rs == "ambiguous":
                     person_summary["ambiguous"] += 1
+                    has_ambiguous_person = True
                 else:
                     person_summary["skipped_weak"] += 1
 
             # Memory extraction per evidence
+            # If any person reference is ambiguous, set memory candidates to needs_review
             for extractor in extractors:
                 mem_candidates = extractor.extract(ev)
                 for mc in mem_candidates:
+                    if has_ambiguous_person:
+                        mc = MemoryCandidate(
+                            category_code=mc.category_code,
+                            content_json=mc.content_json,
+                            write_action="needs_review",
+                            evidence_text=mc.evidence_text,
+                            source_uri=mc.source_uri,
+                            confidence=0.0,
+                            temporal_status=mc.temporal_status,
+                            occurred_at=mc.occurred_at,
+                            subject_kind=mc.subject_kind,
+                            subject_key=mc.subject_key,
+                        )
                     provider._train_memory_candidate_repo.create(
                         run_id=run_id, evidence_id=ev_record["id"],
                         category_code=mc.category_code,
@@ -378,21 +395,25 @@ def action_train_rollback(provider: Any, args: dict[str, Any]) -> dict[str, Any]
 
     # Rollback persons created by this train run
     try:
-        created_persons = provider._conn.execute(
-            "SELECT person_id FROM memory_train_created_persons WHERE run_id = ?",
-            (run_id,),
-        ).fetchall()
-        for cp in created_persons:
-            provider._conn.execute(
-                "DELETE FROM persons WHERE id = ? AND owner_user_id = ?",
-                (cp["person_id"], owner_id),
-            )
-        if created_persons:
-            provider._conn.execute(
-                "UPDATE memory_train_created_persons SET rollback_status = 'rolled_back' WHERE run_id = ?",
+        table_exists = provider._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='memory_train_created_persons'",
+        ).fetchone()
+        if table_exists:
+            created_persons = provider._conn.execute(
+                "SELECT person_id FROM memory_train_created_persons WHERE run_id = ?",
                 (run_id,),
-            )
-            provider._conn.commit()
+            ).fetchall()
+            for cp in created_persons:
+                provider._conn.execute(
+                    "DELETE FROM persons WHERE id = ? AND owner_user_id = ?",
+                    (cp["person_id"], owner_id),
+                )
+            if created_persons:
+                provider._conn.execute(
+                    "UPDATE memory_train_created_persons SET rollback_status = 'rolled_back' WHERE run_id = ?",
+                    (run_id,),
+                )
+                provider._conn.commit()
     except Exception as e:
         result.setdefault("errors", []).append(f"Person rollback failed: {e}")
 

@@ -13,8 +13,9 @@ from typing import Any
 
 
 def _generate_run_id() -> str:
+    from random import randint
     now = datetime.now()
-    return f"tr_{now.strftime('%Y%m%d_%H%M%S')}"
+    return f"tr_{now.strftime('%Y%m%d_%H%M%S')}_{randint(1000,9999)}"
 
 
 def _default_owner_id(provider: Any) -> int:
@@ -185,58 +186,14 @@ def action_train_apply(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
 
     from .train_models import MemoryCandidate
     from .train_applier import TrainApplier
+    from .train_planner import TrainPlanner
 
-    # Step 1: Resolve person candidates - create person records for new_candidate
-    person_cand_rows = provider._train_person_candidate_repo.list_by_run(run_id)
-    name_to_person_id: dict[str, int] = {}
-    for pc in person_cand_rows:
-        raw_ref = pc["raw_reference"]
-        if pc["resolution_status"] == "new_candidate":
-            cur = provider._conn.execute(
-                "INSERT INTO persons (owner_user_id, display_name) VALUES (?, ?)",
-                (owner_id, raw_ref),
-            )
-            provider._conn.commit()
-            new_pid = cur.lastrowid
-            name_to_person_id[raw_ref] = new_pid
-            provider._train_person_candidate_repo.update_resolution(
-                pc["id"], "resolved", new_pid, 0.95,
-                "Auto-created person record during apply",
-            )
-        elif pc.get("resolved_person_id", 0) or 0 > 0:
-            name_to_person_id[raw_ref] = pc["resolved_person_id"]
-
-    # Step 2: Load and prepare memory candidates
-    _SKIP_ACTIONS = frozenset({
-        "skip_duplicate", "skip_low_confidence", "reject_sensitive", "reject_thinking",
-    })
-
+    # Step 1: Load all memory candidates from DB
     cand_rows = provider._train_memory_candidate_repo.list_by_run(run_id)
-    candidates = []
+    all_candidates: list[MemoryCandidate] = []
     for row in cand_rows:
-        write_action = row.get("write_action", "create_stream")
-        if write_action in _SKIP_ACTIONS or write_action == "needs_review":
-            continue
-
         content = json.loads(row["content_json"]) if isinstance(row["content_json"], str) else row["content_json"]
-        subject_person_id = row.get("subject_person_id", 0) or 0
-        related_person_id = row.get("related_person_id", 0) or 0
 
-        # Try to link person references from person resolution
-        if name_to_person_id and (subject_person_id == 0 or related_person_id == 0):
-            content_text = ""
-            if isinstance(content, dict):
-                content_text = content.get("zh", content.get("en", ""))
-            if content_text:
-                for ref_name, pid in name_to_person_id.items():
-                    if ref_name in content_text:
-                        if row.get("category_code") == "relationship" and related_person_id == 0:
-                            related_person_id = pid
-                        elif subject_person_id == 0:
-                            subject_person_id = pid
-                        break
-
-        # Load evidence text from linked evidence record
         evidence_text = ""
         ev_id = row.get("evidence_id", 0) or 0
         if ev_id > 0:
@@ -244,14 +201,14 @@ def action_train_apply(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
             if ev:
                 evidence_text = ev.get("evidence_text", "") or ""
 
-        candidates.append(MemoryCandidate(
+        all_candidates.append(MemoryCandidate(
             category_code=row["category_code"],
             content_json=content,
-            write_action=write_action,
+            write_action=row.get("write_action", "create_stream"),
             evidence_text=evidence_text,
             source_uri="",
-            subject_person_id=subject_person_id,
-            related_person_id=related_person_id,
+            subject_person_id=row.get("subject_person_id", 0) or 0,
+            related_person_id=row.get("related_person_id", 0) or 0,
             memory_subject_id=row.get("memory_subject_id", 0) or 0,
             subject_kind=row.get("subject_kind", "") or "",
             subject_key=row.get("subject_key", "") or "",
@@ -261,14 +218,65 @@ def action_train_apply(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
             target_stream_id=row.get("target_stream_id", 0) or 0,
         ))
 
-    result = TrainApplier(provider._conn).apply_safe(run_id, candidates, owner_id)
+    # Step 2: Apply planner to filter safe candidates
+    plan = TrainPlanner().plan(all_candidates)
+    safe_candidates = plan.safe_to_apply
 
-    # Step 3: Rebuild FTS search index
+    # Step 3: Resolve person candidates referenced by safe memory candidates
+    person_cand_rows = provider._train_person_candidate_repo.list_by_run(run_id)
+    name_to_person_id = _resolve_person_candidates(
+        provider._conn, run_id, person_cand_rows, safe_candidates, owner_id,
+    )
+
+    # Step 4: Map person IDs through safe candidates (rebuild with resolved IDs)
+    final_candidates: list[MemoryCandidate] = []
+    for cand in safe_candidates:
+        spid = cand.subject_person_id
+        rpid = cand.related_person_id
+
+        if name_to_person_id and (spid == 0 or rpid == 0):
+            content_text = ""
+            if isinstance(cand.content_json, dict):
+                content_text = cand.content_json.get("zh", cand.content_json.get("en", ""))
+            if content_text:
+                for ref_name, pid in name_to_person_id.items():
+                    if ref_name in content_text:
+                        if cand.category_code == "relationship" and rpid == 0:
+                            rpid = pid
+                        elif spid == 0:
+                            spid = pid
+                        break
+
+        final_candidates.append(MemoryCandidate(
+            category_code=cand.category_code,
+            content_json=cand.content_json,
+            write_action=cand.write_action,
+            evidence_text=cand.evidence_text,
+            source_uri=cand.source_uri,
+            subject_person_id=spid,
+            related_person_id=rpid,
+            memory_subject_id=cand.memory_subject_id,
+            subject_kind=cand.subject_kind,
+            subject_key=cand.subject_key,
+            occurred_at=cand.occurred_at,
+            confidence=cand.confidence,
+            temporal_status=cand.temporal_status,
+            target_stream_id=cand.target_stream_id,
+        ))
+
+    result = TrainApplier(provider._conn).apply_safe(run_id, final_candidates, owner_id)
+
+    # Step 5: Rebuild search indices (FTS + semantic)
     if provider._search_index_available and provider._search_index is not None:
         try:
             provider._search_index.rebuild_all(owner_id)
         except Exception as e:
             result.setdefault("warnings", []).append(f"FTS rebuild failed: {e}")
+    if getattr(provider, '_semantic_index_available', False) and getattr(provider, '_semantic_index', None) is not None:
+        try:
+            provider._semantic_index.rebuild_all(owner_id)
+        except Exception as e:
+            result.setdefault("warnings", []).append(f"Semantic rebuild failed: {e}")
 
     return {
         "success": result.get("success", False),
@@ -276,6 +284,83 @@ def action_train_apply(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
         "applied": result.get("applied", 0),
         "errors": result.get("errors", []),
     }
+
+
+def _resolve_person_candidates(
+    conn: Any, run_id: str,
+    person_rows: list[dict[str, Any]],
+    safe_candidates: list[MemoryCandidate],
+    owner_id: int,
+) -> dict[str, int]:
+    """Create person records for new_candidate persons referenced by safe memory candidates.
+
+    Only creates persons that are actually needed for memory write, avoiding
+    pollution from unresolved or unrelated person candidates.
+    """
+    # Determine which person references are actually used by safe candidates
+    used_refs: set[str] = set()
+    safe_texts: list[str] = []
+    for cand in safe_candidates:
+        content_text = ""
+        if isinstance(cand.content_json, dict):
+            content_text = cand.content_json.get("zh", cand.content_json.get("en", ""))
+        safe_texts.append(content_text)
+
+    for pc in person_rows:
+        raw_ref = pc["raw_reference"]
+        if pc["resolution_status"] not in ("new_candidate", "resolved"):
+            continue
+        if pc.get("resolved_person_id", 0) or 0 > 0:
+            # Already resolved, include it
+            continue
+        # Check if this reference appears in any safe candidate's content
+        for text in safe_texts:
+            if raw_ref in text:
+                used_refs.add(raw_ref)
+                break
+
+    name_to_person_id: dict[str, int] = {}
+
+    # Create person records for used new_candidate references
+    for pc in person_rows:
+        raw_ref = pc["raw_reference"]
+        if raw_ref in used_refs and pc["resolution_status"] == "new_candidate":
+            cur = conn.execute(
+                "INSERT INTO persons (owner_user_id, display_name) VALUES (?, ?)",
+                (owner_id, raw_ref),
+            )
+            conn.commit()
+            new_pid = cur.lastrowid
+            name_to_person_id[raw_ref] = new_pid
+            # Track created person for rollback
+            _mark_person_created_by_train(conn, run_id, raw_ref, new_pid)
+
+    # Also include already-resolved persons
+    for pc in person_rows:
+        raw_ref = pc["raw_reference"]
+        if raw_ref not in name_to_person_id and (pc.get("resolved_person_id", 0) or 0 > 0):
+            name_to_person_id[raw_ref] = pc["resolved_person_id"]
+
+    return name_to_person_id
+
+
+def _mark_person_created_by_train(conn: Any, run_id: str, raw_ref: str, person_id: int) -> None:
+    """Track person records created by train for rollback."""
+    conn.executescript(
+        "CREATE TABLE IF NOT EXISTS memory_train_created_persons ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  run_id TEXT NOT NULL,"
+        "  raw_reference TEXT NOT NULL,"
+        "  person_id INTEGER NOT NULL,"
+        "  rollback_status TEXT NOT NULL DEFAULT 'active',"
+        "  created_at TEXT NOT NULL DEFAULT (datetime('now'))"
+        ")"
+    )
+    conn.execute(
+        "INSERT INTO memory_train_created_persons (run_id, raw_reference, person_id) VALUES (?, ?, ?)",
+        (run_id, raw_ref, person_id),
+    )
+    conn.commit()
 
 
 def action_train_rollback(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
@@ -291,12 +376,37 @@ def action_train_rollback(provider: Any, args: dict[str, Any]) -> dict[str, Any]
     from .train_applier import TrainApplier
     result = TrainApplier(provider._conn).rollback_run(run_id)
 
-    # Rebuild FTS after rollback
+    # Rollback persons created by this train run
+    try:
+        created_persons = provider._conn.execute(
+            "SELECT person_id FROM memory_train_created_persons WHERE run_id = ?",
+            (run_id,),
+        ).fetchall()
+        for cp in created_persons:
+            provider._conn.execute(
+                "DELETE FROM persons WHERE id = ? AND owner_user_id = ?",
+                (cp["person_id"], owner_id),
+            )
+        if created_persons:
+            provider._conn.execute(
+                "UPDATE memory_train_created_persons SET rollback_status = 'rolled_back' WHERE run_id = ?",
+                (run_id,),
+            )
+            provider._conn.commit()
+    except Exception as e:
+        result.setdefault("errors", []).append(f"Person rollback failed: {e}")
+
+    # Rebuild search indices after rollback
     if provider._search_index_available and provider._search_index is not None:
         try:
             provider._search_index.rebuild_all(owner_id)
         except Exception as e:
             result.setdefault("warnings", []).append(f"FTS rebuild failed: {e}")
+    if getattr(provider, '_semantic_index_available', False) and getattr(provider, '_semantic_index', None) is not None:
+        try:
+            provider._semantic_index.rebuild_all(owner_id)
+        except Exception as e:
+            result.setdefault("warnings", []).append(f"Semantic rebuild failed: {e}")
 
     return {
         "success": result.get("success", False),

@@ -14,7 +14,7 @@ from .train_models import EvidenceSpan, PersonCandidate
 # Chinese name: non-overlapping 2-4 CJK sequences, filtered by stop words
 # For sequences >2 chars, also checks shorter substrings to avoid
 # extracting phrase fragments as names.
-_CHINESE_SEQUENCE = re.compile(r"[一-鿿]{2,4}")
+_CJK_RUN = re.compile(r"[一-鿿]{2,}")
 _ENGLISH_NAME_PATTERN = re.compile(r"\b[A-Z][a-z]+(?:\s[A-Z][a-z]+)?\b")
 _PRONOUNS = frozenset({"他", "她", "它", "ta"})
 _RELATION_ONLY = frozenset({
@@ -107,7 +107,7 @@ class TrainPersonResolver:
             return "relation_only"
         if stripped in _ORGANIZATIONS:
             return "organization"
-        if _CHINESE_SEQUENCE.fullmatch(stripped):
+        if _CJK_RUN.fullmatch(stripped):
             return "explicit_name"
         if _ENGLISH_NAME_PATTERN.fullmatch(stripped):
             return "explicit_name"
@@ -149,27 +149,28 @@ class TrainPersonResolver:
         result: list[PersonCandidate] = []
         seen: set[str] = set()
 
-        # Chinese name extraction with stop word filtering
-        # For each 2-4 CJK match, try progressively shorter suffixes
-        # to handle cases where the greedy match includes non-name chars
-        # but a prefix of the match is a valid name (e.g. "段勇" in "段勇是我")
-        for m in _CHINESE_SEQUENCE.finditer(text):
-            full = m.group(0)
-            extracted = None
-            for end in range(len(full), 1, -1):
-                name = full[:end]
+        # Chinese name extraction using CJK run prefix approach
+        # For each continuous CJK run, try progressively shorter prefixes (4, 3, 2 chars)
+        # For 3+ char names from a longer run, verify that adding the next character
+        # doesn't create a stop-word substring (prevents truncation false positives)
+        for run_match in _CJK_RUN.finditer(text):
+            run = run_match.group(0)
+            extracted = False
+            for end in range(min(4, len(run)), 1, -1):
+                name = run[:end]
                 if name in seen or name in _NON_NAME_STOP_WORDS or name in _ORGANIZATIONS:
                     continue
                 if any(c in _NON_NAME_CHARS for c in name):
                     continue
-                # For 3+ char sequences, reject if any 2-char substring is a known stop word
-                if len(name) >= 3:
-                    has_stop = False
-                    for i in range(len(name) - 1):
-                        if name[i:i+2] in _NON_NAME_STOP_WORDS:
-                            has_stop = True
-                            break
-                    if has_stop:
+                # Reject if any 2-char substring is a known stop word
+                if any(name[i:i+2] in _NON_NAME_STOP_WORDS for i in range(len(name) - 1)):
+                    continue
+                # For prefixes shorter than the full run, check that extending by 1 char
+                # doesn't introduce a stop-word substring (prevents "小王喜" from "小王喜欢")
+                if len(run) > len(name):
+                    next_char = run[len(name)]
+                    extended = name + next_char
+                    if any(extended[i:i+2] in _NON_NAME_STOP_WORDS for i in range(len(extended) - 1)):
                         continue
 
                 ctype = self._classify_reference(name)
@@ -190,7 +191,7 @@ class TrainPersonResolver:
                     decision_reason=reason,
                 ))
                 seen.add(name)
-                extracted = name
+                extracted = True
                 break
             if extracted:
                 continue

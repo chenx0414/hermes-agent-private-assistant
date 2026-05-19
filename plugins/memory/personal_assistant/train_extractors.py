@@ -15,19 +15,21 @@ _RELATION = re.compile(r"女朋友|男朋友|朋友|同事|同学|室友|家人|
 
 
 class DiaryPersonalExtractor:
+    _CONFIDENCE = 0.7
+
     def extract(self, evidence: EvidenceSpan) -> list[MemoryCandidate]:
         text = evidence.evidence_text
         if not text.strip():
             return []
         cands: list[MemoryCandidate] = []
         if _HEALTH.search(text):
-            cands.append(MemoryCandidate(category_code="health", content_json={"zh": text}, write_action="create_stream", evidence_text=text, source_uri=evidence.source_uri, occurred_at=evidence.occurred_at))
+            cands.append(MemoryCandidate(category_code="health", content_json={"zh": text}, write_action="create_stream", evidence_text=text, source_uri=evidence.source_uri, occurred_at=evidence.occurred_at, confidence=self._CONFIDENCE))
         if _HABIT.search(text):
-            cands.append(MemoryCandidate(category_code="habit", content_json={"zh": text}, write_action="create_stream", evidence_text=text, source_uri=evidence.source_uri, occurred_at=evidence.occurred_at))
+            cands.append(MemoryCandidate(category_code="habit", content_json={"zh": text}, write_action="create_stream", evidence_text=text, source_uri=evidence.source_uri, occurred_at=evidence.occurred_at, confidence=0.6))
         if _PREFERENCE.search(text):
-            cands.append(MemoryCandidate(category_code="preference", content_json={"zh": text}, write_action="create_stream", evidence_text=text, source_uri=evidence.source_uri, occurred_at=evidence.occurred_at))
+            cands.append(MemoryCandidate(category_code="preference", content_json={"zh": text}, write_action="create_stream", evidence_text=text, source_uri=evidence.source_uri, occurred_at=evidence.occurred_at, confidence=self._CONFIDENCE))
         if "我" in text and not cands:
-            cands.append(MemoryCandidate(category_code="personal_basic", content_json={"zh": text}, write_action="create_stream", evidence_text=text, source_uri=evidence.source_uri, occurred_at=evidence.occurred_at))
+            cands.append(MemoryCandidate(category_code="personal_basic", content_json={"zh": text}, write_action="create_stream", evidence_text=text, source_uri=evidence.source_uri, occurred_at=evidence.occurred_at, confidence=0.5))
         return cands
 
 
@@ -39,7 +41,7 @@ class DiaryEmotionExtractor:
         if not _EMO_POS.search(text) and not _EMO_NEG.search(text):
             return []
         s = "positive" if _EMO_POS.search(text) else "negative"
-        return [MemoryCandidate(category_code="emotion", content_json={"zh": text, "sentiment": s}, write_action="create_stream", evidence_text=text, source_uri=evidence.source_uri, occurred_at=evidence.occurred_at, temporal_status="one_time_event")]
+        return [MemoryCandidate(category_code="emotion", content_json={"zh": text, "sentiment": s}, write_action="create_stream", evidence_text=text, source_uri=evidence.source_uri, occurred_at=evidence.occurred_at, temporal_status="one_time_event", confidence=0.7)]
 
 
 class DiaryRelationshipExtractor:
@@ -47,7 +49,7 @@ class DiaryRelationshipExtractor:
         text = evidence.evidence_text
         if not text.strip() or not _RELATION.search(text):
             return []
-        return [MemoryCandidate(category_code="relationship", content_json={"zh": text}, write_action="create_stream", evidence_text=text, source_uri=evidence.source_uri, occurred_at=evidence.occurred_at, temporal_status="one_time_event")]
+        return [MemoryCandidate(category_code="relationship", content_json={"zh": text}, write_action="create_stream", evidence_text=text, source_uri=evidence.source_uri, occurred_at=evidence.occurred_at, temporal_status="one_time_event", confidence=0.7)]
 
 
 def extract_all(evidence_list: list[EvidenceSpan]) -> list[MemoryCandidate]:

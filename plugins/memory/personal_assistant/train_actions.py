@@ -28,6 +28,10 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
     mode = args.get("mode", "auto")
     dry_run = args.get("dry_run", True)
     max_files = args.get("max_files", 0)
+    git = args.get("git", False)
+    since = args.get("since", "")
+    until = args.get("until", "")
+    project_key = args.get("project_key", "")
 
     if not path:
         return {"success": False, "error": "path is required"}
@@ -38,7 +42,7 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
     owner_id = _default_owner_id(provider)
     run_id = _generate_run_id()
     source_type = mode if mode != "auto" else "diary"
-    config = {"mode": mode, "max_files": max_files, "dry_run": dry_run}
+    config = {"mode": mode, "max_files": max_files, "dry_run": dry_run, "git": git, "project_key": project_key}
     provider._train_run_repo.create(
         run_id=run_id, owner_user_id=owner_id,
         source_path=str(source_path), source_type=source_type,
@@ -51,6 +55,10 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
     from .train_parsers import parse_source
     from .train_person_resolver import TrainPersonResolver
     from .train_extractors import DiaryPersonalExtractor, DiaryEmotionExtractor, DiaryRelationshipExtractor
+    from .train_project_extractors import (
+        ProjectConventionExtractor, ToolHabitExtractor, EnvironmentConfigExtractor,
+        GitDecisionExtractor, TroubleshootingExtractor,
+    )
     from .train_planner import TrainPlanner
 
     max_files_arg = max_files if max_files > 0 else 0
@@ -58,6 +66,14 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
 
     person_resolver = TrainPersonResolver(conn=provider._conn)
     extractors = [DiaryPersonalExtractor(), DiaryEmotionExtractor(), DiaryRelationshipExtractor()]
+    if mode == "project":
+        extractors.extend([
+            ProjectConventionExtractor(),
+            ToolHabitExtractor(),
+            EnvironmentConfigExtractor(),
+            GitDecisionExtractor(),
+            TroubleshootingExtractor(),
+        ])
     total_evidence = 0
     all_candidates: list = []
     person_summary = {"reused": 0, "new_candidates": 0, "ambiguous": 0, "skipped_weak": 0}
@@ -149,6 +165,46 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
                     )
                     all_candidates.append(mc)
 
+    # Git history scanning for project mode
+    if git and mode == "project":
+        from .train_git import GitHistoryScanner
+        git_scanner = GitHistoryScanner()
+        commits = git_scanner.scan_commits(str(source_path), since=since, until=until)
+        git_source_kind = "git_commit"
+        for commit in commits:
+            evidence_text = commit.subject + ("\n\n" + commit.body if commit.body else "")
+            src_record = provider._train_source_repo.create(
+                run_id=run_id, source_uri=f"git://{commit.commit_sha}",
+                source_kind=git_source_kind, parser_type="git",
+                source_hash=commit.commit_sha[:16], source_mtime=commit.authored_at,
+                source_time=commit.authored_at,
+                metadata_json={"author_name": commit.author_name},
+            )
+            ev_hash = hashlib.sha256(evidence_text.encode("utf-8")).hexdigest()[:16]
+            if not provider._train_evidence_repo.exists_hash(ev_hash, run_id):
+                ev_record = provider._train_evidence_repo.create(
+                    run_id=run_id, source_id=src_record["id"],
+                    evidence_hash=ev_hash, evidence_text=evidence_text,
+                    occurred_at=commit.authored_at,
+                    locator_json={"commit_sha": commit.commit_sha, "source": "git"},
+                    sensitivity="normal",
+                )
+                total_evidence += 1
+                if hasattr(provider, "_train_git_commit_repo") and provider._train_git_commit_repo is not None:
+                    provider._train_git_commit_repo.create(
+                        run_id=run_id,
+                        commit_sha=commit.commit_sha,
+                        short_sha=commit.short_sha,
+                        author_name=commit.author_name,
+                        author_email_hash=commit.author_email_hash,
+                        authored_at=commit.authored_at,
+                        committed_at=commit.committed_at,
+                        subject=commit.subject,
+                        body=commit.body,
+                        files_changed_json=json.dumps(list(commit.files_changed)),
+                        stats_json=json.dumps(dict(commit.stats)),
+                    )
+
     # Planning
     plan = TrainPlanner().plan(all_candidates)
     summary = {
@@ -233,7 +289,76 @@ def action_train_apply(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
             confidence=row.get("confidence", 0.0) or 0.0,
             temporal_status=row.get("temporal_status", "current_candidate") or "current_candidate",
             target_stream_id=row.get("target_stream_id", 0) or 0,
+            decision_status=row.get("decision_status", "planned") or "planned",
         ))
+
+    # Step 1b: Filter by approved_only if specified
+    approved_only = args.get("approved_only", False)
+    if approved_only:
+        all_candidates = [
+            c for c in all_candidates
+            if c.decision_status in ("approved", "edited")
+        ]
+
+    # Step 1c: Override write_action for approved/edited candidates that would otherwise need review
+    # (create new objects since MemoryCandidate is frozen)
+    all_candidates = [
+        MemoryCandidate(
+            category_code=c.category_code,
+            content_json=c.content_json,
+            write_action="create_stream" if (c.decision_status in ("approved", "edited") and c.write_action == "needs_review") else c.write_action,
+            evidence_text=c.evidence_text,
+            source_uri=c.source_uri,
+            subject_person_id=c.subject_person_id,
+            related_person_id=c.related_person_id,
+            memory_subject_id=c.memory_subject_id,
+            subject_kind=c.subject_kind,
+            subject_key=c.subject_key,
+            occurred_at=c.occurred_at,
+            confidence=c.confidence,
+            temporal_status=c.temporal_status,
+            target_stream_id=c.target_stream_id,
+            decision_status=c.decision_status,
+        )
+        for c in all_candidates
+    ]
+
+    # Step 1d: Run stream matching to determine target_stream_id and write_action for each candidate
+    # Only for project mode - diary mode uses extractor write_actions directly
+    run_config = json.loads(run.get("config_json", "{}")) if run.get("config_json") else {}
+    apply_mode = run_config.get("mode", "auto")
+    if apply_mode == "project":
+        _ACTION_MAP = {
+            "new_stream": "create_stream",
+            "add_historical": "add_historical_version",
+        }
+        from .train_stream_matcher import TrainStreamMatcher
+        matcher = TrainStreamMatcher(provider._conn)
+        final_candidates: list[MemoryCandidate] = []
+        for cand in all_candidates:
+            if cand.write_action in ("create_stream", "needs_review"):
+                match_result = matcher.match(cand, owner_user_id=owner_id)
+                action = _ACTION_MAP.get(match_result.action, match_result.action)
+                final_candidates.append(MemoryCandidate(
+                    category_code=cand.category_code,
+                    content_json=cand.content_json,
+                    write_action=action,
+                    evidence_text=cand.evidence_text,
+                    source_uri=cand.source_uri,
+                    subject_person_id=cand.subject_person_id,
+                    related_person_id=cand.related_person_id,
+                    memory_subject_id=cand.memory_subject_id,
+                    subject_kind=cand.subject_kind,
+                    subject_key=cand.subject_key,
+                    occurred_at=cand.occurred_at,
+                    confidence=cand.confidence,
+                    temporal_status=cand.temporal_status,
+                    target_stream_id=match_result.target_stream_id,
+                    decision_status=cand.decision_status,
+                ))
+            else:
+                final_candidates.append(cand)
+        all_candidates = final_candidates
 
     # Step 2: Apply planner to filter safe candidates
     plan = TrainPlanner().plan(all_candidates)
@@ -279,6 +404,7 @@ def action_train_apply(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
             confidence=cand.confidence,
             temporal_status=cand.temporal_status,
             target_stream_id=cand.target_stream_id,
+            decision_status=cand.decision_status,
         ))
 
     result = TrainApplier(provider._conn).apply_safe(run_id, final_candidates, owner_id)

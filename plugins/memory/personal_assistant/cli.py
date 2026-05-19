@@ -218,6 +218,7 @@ def register_cli(subparsers) -> None:
     train_apply = train_subparsers.add_parser("apply", help="Apply train run writes")
     train_apply.add_argument("run_id", help="Run ID")
     train_apply.add_argument("--include-review", action="store_true", help="Include needs_review candidates")
+    train_apply.add_argument("--approved-only", action="store_true", help="Only apply approved/edited candidates")
 
     # hermes personal_assistant train rollback <run_id>
     train_rollback = train_subparsers.add_parser("rollback", help="Rollback train run writes")
@@ -230,6 +231,35 @@ def register_cli(subparsers) -> None:
     # hermes personal_assistant train list
     train_list = train_subparsers.add_parser("list", help="List train runs")
     train_list.add_argument("--limit", type=int, default=10, help="Max results")
+
+    # hermes personal_assistant train candidates <run_id>
+    train_candidates = train_subparsers.add_parser("candidates", help="List candidates for a run")
+    train_candidates.add_argument("run_id", help="Run ID")
+    train_candidates.add_argument("--status", choices=["planned", "needs_review", "approved", "rejected", "edited", "applied", "skipped"], help="Filter by decision status")
+    train_candidates.add_argument("--limit", type=int, default=50, help="Max results")
+    train_candidates.add_argument("--offset", type=int, default=0, help="Offset")
+
+    # hermes personal_assistant train approve <candidate_id>
+    train_approve = train_subparsers.add_parser("approve", help="Approve a candidate")
+    train_approve.add_argument("candidate_id", type=int, help="Candidate ID")
+    train_approve.add_argument("--reason", "-r", default="", help="Reason for approval")
+
+    # hermes personal_assistant train reject <candidate_id>
+    train_reject = train_subparsers.add_parser("reject", help="Reject a candidate")
+    train_reject.add_argument("candidate_id", type=int, help="Candidate ID")
+    train_reject.add_argument("--reason", "-r", default="", help="Reason for rejection")
+
+    # hermes personal_assistant train edit <candidate_id>
+    train_edit = train_subparsers.add_parser("edit", help="Edit a candidate")
+    train_edit.add_argument("candidate_id", type=int, help="Candidate ID")
+    train_edit.add_argument("--category", help="New category code")
+    train_edit.add_argument("--content-zh", help="New Chinese content")
+    train_edit.add_argument("--content-en", help="New English content")
+    train_edit.add_argument("--reason", "-r", default="", help="Reason for edit")
+
+    # hermes personal_assistant train reset <candidate_id>
+    train_reset = train_subparsers.add_parser("reset", help="Reset a candidate decision to planned")
+    train_reset.add_argument("candidate_id", type=int, help="Candidate ID")
 
 
 def personal_assistant_command(args) -> None:
@@ -616,6 +646,7 @@ def _handle_train(provider, args) -> None:
             "action": "train_apply",
             "run_id": getattr(args, "run_id", ""),
             "include_review": getattr(args, "include_review", False),
+            "approved_only": getattr(args, "approved_only", False),
         })
     elif train_cmd == "rollback":
         result = provider.handle_tool_call("memory", {
@@ -631,6 +662,57 @@ def _handle_train(provider, args) -> None:
         result = provider.handle_tool_call("memory", {
             "action": "train_list",
             "limit": getattr(args, "limit", 10),
+        })
+    elif train_cmd == "candidates":
+        result = provider.handle_tool_call("memory", {
+            "action": "train_candidates",
+            "run_id": getattr(args, "run_id", ""),
+            "status": getattr(args, "status", None),
+            "limit": getattr(args, "limit", 50),
+            "offset": getattr(args, "offset", 0),
+        })
+    elif train_cmd == "approve":
+        content_zh = getattr(args, "content_zh", None)
+        content_en = getattr(args, "content_en", None)
+        content = None
+        if content_zh or content_en:
+            content = {}
+            if content_zh:
+                content["zh"] = content_zh
+            if content_en:
+                content["en"] = content_en
+        result = provider.handle_tool_call("memory", {
+            "action": "train_candidate_approve",
+            "candidate_id": getattr(args, "candidate_id", 0),
+            "reason": getattr(args, "reason", ""),
+        })
+    elif train_cmd == "reject":
+        result = provider.handle_tool_call("memory", {
+            "action": "train_candidate_reject",
+            "candidate_id": getattr(args, "candidate_id", 0),
+            "reason": getattr(args, "reason", ""),
+        })
+    elif train_cmd == "edit":
+        content = None
+        content_zh = getattr(args, "content_zh", None)
+        content_en = getattr(args, "content_en", None)
+        if content_zh or content_en:
+            content = {}
+            if content_zh:
+                content["zh"] = content_zh
+            if content_en:
+                content["en"] = content_en
+        result = provider.handle_tool_call("memory", {
+            "action": "train_candidate_edit",
+            "candidate_id": getattr(args, "candidate_id", 0),
+            "category_code": getattr(args, "category", None),
+            "content": content,
+            "reason": getattr(args, "reason", ""),
+        })
+    elif train_cmd == "reset":
+        result = provider.handle_tool_call("memory", {
+            "action": "train_candidate_reset",
+            "candidate_id": getattr(args, "candidate_id", 0),
         })
     else:
         print(f"Unknown train command: {train_cmd}")

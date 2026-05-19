@@ -316,7 +316,9 @@ class PersonalAssistantProvider(MemoryProvider):
     def _init_train_repositories(self) -> None:
         """Initialize train system repositories."""
         from .train_repository import (
+            TrainCandidateDecisionRepository,
             TrainEvidenceRepository,
+            TrainGitCommitRepository,
             TrainImportRepository,
             TrainMemoryCandidateRepository,
             TrainPersonCandidateRepository,
@@ -329,6 +331,8 @@ class PersonalAssistantProvider(MemoryProvider):
         self._train_person_candidate_repo = TrainPersonCandidateRepository(self._conn)
         self._train_memory_candidate_repo = TrainMemoryCandidateRepository(self._conn)
         self._train_import_repo = TrainImportRepository(self._conn)
+        self._train_decision_repo = TrainCandidateDecisionRepository(self._conn)
+        self._train_git_commit_repo = TrainGitCommitRepository(self._conn)
 
     def _init_persona_system(self) -> None:
         """Initialize persona system with schema and builtins.
@@ -427,16 +431,38 @@ class PersonalAssistantProvider(MemoryProvider):
         self._ensure_train_schema()
 
     def _ensure_train_schema(self) -> None:
-        """Ensure train batch memory system tables exist (010_memory_train.sql)."""
+        """Ensure train batch memory system tables exist (010_memory_train.sql + 011_memory_train_review.sql)."""
         cursor = self._conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='memory_train_runs'"
         )
         if cursor.fetchone() is None:
-            schema_path = Path(__file__).parent / "010_memory_train.sql"
-            if schema_path.exists():
-                with open(schema_path) as f:
-                    self._conn.executescript(f.read())
-                self._conn.commit()
+            for sql_file in ("010_memory_train.sql", "011_memory_train_review.sql"):
+                schema_path = Path(__file__).parent / sql_file
+                if schema_path.exists():
+                    with open(schema_path) as f:
+                        self._conn.executescript(f.read())
+            self._conn.commit()
+        else:
+            # 010 already applied; ensure 011 tables exist
+            for sql_file in ("011_memory_train_review.sql",):
+                schema_path = Path(__file__).parent / sql_file
+                if schema_path.exists():
+                    with open(schema_path) as f:
+                        self._conn.executescript(f.read())
+                    self._conn.commit()
+
+        # Add audit columns for candidate review tracking (idempotent)
+        for col_def in (
+            "ALTER TABLE memory_train_memory_candidates ADD COLUMN edited_content_json TEXT",
+            "ALTER TABLE memory_train_memory_candidates ADD COLUMN edited_category_code TEXT",
+            "ALTER TABLE memory_train_memory_candidates ADD COLUMN reviewed_at TEXT",
+            "ALTER TABLE memory_train_memory_candidates ADD COLUMN reviewed_by TEXT",
+        ):
+            try:
+                self._conn.execute(col_def)
+            except Exception:
+                pass  # Column may already exist
+        self._conn.commit()
 
     def _ensure_general_memory_subjects_schema(self) -> None:
         """Ensure memory_subjects, memory_subject_aliases tables and new memory_streams columns exist.
@@ -1902,6 +1928,16 @@ class PersonalAssistantProvider(MemoryProvider):
             return self._action_train_status(args)
         elif action == "train_list":
             return self._action_train_list(args)
+        elif action == "train_candidates":
+            return self._action_train_candidates(args)
+        elif action == "train_candidate_approve":
+            return self._action_train_candidate_approve(args)
+        elif action == "train_candidate_reject":
+            return self._action_train_candidate_reject(args)
+        elif action == "train_candidate_edit":
+            return self._action_train_candidate_edit(args)
+        elif action == "train_candidate_reset":
+            return self._action_train_candidate_reset(args)
         else:
             return json.dumps({"error": f"Unknown action: {action}"})
 
@@ -1954,6 +1990,139 @@ class PersonalAssistantProvider(MemoryProvider):
         limit = args.get("limit", 10)
         runs = self._train_run_repo.list_runs(limit=limit)
         return json.dumps({"success": True, "runs": [{k: str(v) for k, v in r.items()} for r in runs]})
+
+    def _action_train_candidates(self, args: dict[str, Any]) -> str:
+        """List candidates for a run with evidence, optionally filtered by status."""
+        if not self._get_train_repos():
+            return json.dumps({"error": "Train system not initialized"})
+        run_id = args.get("run_id", "")
+        if not run_id:
+            return json.dumps({"success": False, "error": "run_id is required"})
+        run = self._train_run_repo.get_by_run_id(run_id)
+        if not run:
+            return json.dumps({"success": False, "error": f"Run not found: {run_id}"})
+        status = args.get("status")
+        limit = args.get("limit", 100)
+        offset = args.get("offset", 0)
+        candidates = self._train_memory_candidate_repo.list_candidates(run_id, status=status, limit=limit, offset=offset)
+        # Serialize for JSON
+        def _sanitize(d):
+            return {k: (str(v) if not isinstance(v, (str, int, float, bool, type(None), list, dict)) else v) for k, v in d.items()}
+        return json.dumps({"success": True, "run_id": run_id, "candidates": [_sanitize(c) for c in candidates]})
+
+    def _action_train_candidate_approve(self, args: dict[str, Any]) -> str:
+        """Approve a candidate for apply."""
+        if not self._get_train_repos():
+            return json.dumps({"error": "Train system not initialized"})
+        candidate_id = args.get("candidate_id")
+        if not candidate_id:
+            return json.dumps({"success": False, "error": "candidate_id is required"})
+        cand = self._train_memory_candidate_repo.get_by_id(candidate_id)
+        if not cand:
+            return json.dumps({"success": False, "error": f"Candidate not found: {candidate_id}"})
+        run_id = cand["run_id"]
+        reason = args.get("reason", "")
+        # Set review audit columns
+        from datetime import datetime, timezone
+        reviewed_at = datetime.now(timezone.utc).isoformat()
+        run = self._train_run_repo.get_by_run_id(run_id)
+        reviewed_by = str(run["owner_user_id"]) if run else ""
+        self._train_memory_candidate_repo.update_decision(
+            candidate_id, "approved", decision_reason=reason,
+            reviewed_at=reviewed_at, reviewed_by=reviewed_by,
+        )
+        self._train_decision_repo.create(
+            run_id=run_id, candidate_id=candidate_id,
+            action="approve",
+            before_json={"decision_status": cand["decision_status"]},
+            after_json={"decision_status": "approved"},
+            reason=reason,
+        )
+        return json.dumps({"success": True, "candidate_id": candidate_id, "decision_status": "approved"})
+
+    def _action_train_candidate_reject(self, args: dict[str, Any]) -> str:
+        """Reject a candidate."""
+        if not self._get_train_repos():
+            return json.dumps({"error": "Train system not initialized"})
+        candidate_id = args.get("candidate_id")
+        if not candidate_id:
+            return json.dumps({"success": False, "error": "candidate_id is required"})
+        cand = self._train_memory_candidate_repo.get_by_id(candidate_id)
+        if not cand:
+            return json.dumps({"success": False, "error": f"Candidate not found: {candidate_id}"})
+        run_id = cand["run_id"]
+        reason = args.get("reason", "")
+        # Set review audit columns
+        from datetime import datetime, timezone
+        reviewed_at = datetime.now(timezone.utc).isoformat()
+        run = self._train_run_repo.get_by_run_id(run_id)
+        reviewed_by = str(run["owner_user_id"]) if run else ""
+        self._train_memory_candidate_repo.update_decision(
+            candidate_id, "rejected", decision_reason=reason,
+            reviewed_at=reviewed_at, reviewed_by=reviewed_by,
+        )
+        self._train_decision_repo.create(
+            run_id=run_id, candidate_id=candidate_id,
+            action="reject",
+            before_json={"decision_status": cand["decision_status"]},
+            after_json={"decision_status": "rejected"},
+            reason=reason,
+        )
+        return json.dumps({"success": True, "candidate_id": candidate_id, "decision_status": "rejected"})
+
+    def _action_train_candidate_edit(self, args: dict[str, Any]) -> str:
+        """Edit a candidate's content and/or category."""
+        if not self._get_train_repos():
+            return json.dumps({"error": "Train system not initialized"})
+        candidate_id = args.get("candidate_id")
+        if not candidate_id:
+            return json.dumps({"success": False, "error": "candidate_id is required"})
+        cand = self._train_memory_candidate_repo.get_by_id(candidate_id)
+        if not cand:
+            return json.dumps({"success": False, "error": f"Candidate not found: {candidate_id}"})
+        run_id = cand["run_id"]
+        category_code = args.get("category_code")
+        content = args.get("content")
+        reason = args.get("reason", "")
+        # Set reviewed_by from run owner
+        run = self._train_run_repo.get_by_run_id(run_id)
+        reviewed_by = str(run["owner_user_id"]) if run else ""
+        self._train_memory_candidate_repo.edit_candidate(
+            candidate_id=candidate_id,
+            category_code=category_code,
+            content_json=content,
+            decision_reason=reason,
+            reviewed_by=reviewed_by,
+        )
+        self._train_decision_repo.create(
+            run_id=run_id, candidate_id=candidate_id,
+            action="edit",
+            before_json={"category_code": cand["category_code"], "content_json": cand["content_json"]},
+            after_json={"category_code": category_code or cand["category_code"], "content_json": content or cand["content_json"]},
+            reason=reason,
+        )
+        return json.dumps({"success": True, "candidate_id": candidate_id, "decision_status": "edited"})
+
+    def _action_train_candidate_reset(self, args: dict[str, Any]) -> str:
+        """Reset a candidate's decision back to planned."""
+        if not self._get_train_repos():
+            return json.dumps({"error": "Train system not initialized"})
+        candidate_id = args.get("candidate_id")
+        if not candidate_id:
+            return json.dumps({"success": False, "error": "candidate_id is required"})
+        cand = self._train_memory_candidate_repo.get_by_id(candidate_id)
+        if not cand:
+            return json.dumps({"success": False, "error": f"Candidate not found: {candidate_id}"})
+        run_id = cand["run_id"]
+        self._train_memory_candidate_repo.update_decision(candidate_id, "planned", decision_reason="")
+        self._train_decision_repo.create(
+            run_id=run_id, candidate_id=candidate_id,
+            action="reset",
+            before_json={"decision_status": cand["decision_status"]},
+            after_json={"decision_status": "planned"},
+            reason="",
+        )
+        return json.dumps({"success": True, "candidate_id": candidate_id, "decision_status": "planned"})
 
     def _action_add(self, args: dict[str, Any], locale: str) -> str:
         """Handle add action using repositories."""

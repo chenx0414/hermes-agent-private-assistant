@@ -36,7 +36,9 @@ class TestSemanticProviderWriteSync:
 
     @pytest.fixture
     def provider_disabled(self, provider_path):
-        """Create a provider with semantic index disabled."""
+        """Create a provider with semantic index explicitly disabled."""
+        import os
+        os.environ["HERMES_EMBEDDING_ENABLED"] = "false"
         from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
         prov = PersonalAssistantProvider(storage_path=str(provider_path))
         prov.initialize(session_id="test_session_disabled")
@@ -47,7 +49,7 @@ class TestSemanticProviderWriteSync:
         assert provider._semantic_index is not None
         assert provider._semantic_index_available is True
 
-    def test_semantic_index_disabled_by_default(self, provider_disabled):
+    def test_semantic_index_can_be_disabled(self, provider_disabled):
         """Semantic index is not available when disabled."""
         assert provider_disabled._semantic_index is not None
         # Provider still creates the index object, but it's not available

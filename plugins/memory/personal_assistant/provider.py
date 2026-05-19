@@ -857,7 +857,7 @@ class PersonalAssistantProvider(MemoryProvider):
 
         # Build config from environment or use defaults
         import os
-        enabled = os.environ.get("HERMES_EMBEDDING_ENABLED", "false").lower() == "true"
+        enabled = os.environ.get("HERMES_EMBEDDING_ENABLED", "true").lower() == "true"
         provider_name = os.environ.get("HERMES_EMBEDDING_PROVIDER", "fake")
         model = os.environ.get("HERMES_EMBEDDING_MODEL", "fake-model")
         base_url = os.environ.get("HERMES_EMBEDDING_BASE_URL", "")
@@ -1496,9 +1496,7 @@ class PersonalAssistantProvider(MemoryProvider):
     def system_prompt_block(self, session_id: str | None = None) -> str:
         """Return bilingual system prompt with memory context and persona.
 
-        Per spec section 9: appends <persona-context> and
-        <persona-baseline-memory> blocks when persona is enabled.
-        Also injects <recent-context> from conversation log at session start.
+        Includes memory budget cap (8000 chars) to prevent context overflow.
         """
         if not self._initialized:
             return ""
@@ -1553,7 +1551,11 @@ class PersonalAssistantProvider(MemoryProvider):
             except Exception as e:
                 logger.debug("Persona context injection failed: %s", e)
 
-        return "\n\n".join(parts)
+        result = "\n\n".join(parts)
+        MAX_PROMPT_BLOCK_CHARS = 8000
+        if len(result) > MAX_PROMPT_BLOCK_CHARS:
+            result = result[:MAX_PROMPT_BLOCK_CHARS] + "\n\n[memory budget reached - truncated]"
+        return result
 
     def _resolve_persona_injection_weights(
         self, session_id: str

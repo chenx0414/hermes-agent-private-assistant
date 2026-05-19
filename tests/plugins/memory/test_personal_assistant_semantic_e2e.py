@@ -192,9 +192,10 @@ class TestSemanticGracefulDegradation:
 
     def test_provider_initializes_without_embedding_env(self, tmp_path):
         """Provider initializes successfully even without embedding env vars."""
-        # Ensure env vars are not set
         old_enabled = os.environ.pop("HERMES_EMBEDDING_ENABLED", None)
         old_provider = os.environ.pop("HERMES_EMBEDDING_PROVIDER", None)
+        # Explicitly disable for this test
+        os.environ["HERMES_EMBEDDING_ENABLED"] = "false"
 
         try:
             from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
@@ -217,6 +218,7 @@ class TestSemanticGracefulDegradation:
         """Search still works when semantic index is unavailable."""
         # Ensure semantic is not enabled
         os.environ.pop("HERMES_EMBEDDING_ENABLED", None)
+        os.environ["HERMES_EMBEDDING_ENABLED"] = "false"
 
         from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
         prov = PersonalAssistantProvider(storage_path=str(tmp_path / "test.db"))
@@ -249,6 +251,7 @@ class TestSemanticGracefulDegradation:
 
         # Second provider without semantic
         os.environ.pop("HERMES_EMBEDDING_ENABLED", None)
+        os.environ["HERMES_EMBEDDING_ENABLED"] = "false"
         prov2 = PersonalAssistantProvider(storage_path=str(tmp_path / "prov2.db"))
         prov2.initialize(session_id="session2")
 

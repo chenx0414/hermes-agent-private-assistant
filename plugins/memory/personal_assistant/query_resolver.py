@@ -114,7 +114,7 @@ _HISTORY_KEYWORDS = {
 
 # Category inference keywords (soft boost)
 _CATEGORY_KEYWORDS = {
-    "interest": {"喜欢", "偏好", "爱吃", "想吃", "日料", "咖啡", "like", "prefer", "favorite", "food"},
+    "interest": {"喜欢", "偏好", "爱吃", "想吃", "日料", "咖啡", "火锅", "like", "prefer", "favorite", "food"},
     "project": {"项目", "正在做", "计划", "开发", "project", "build", "working on"},
     "habit": {"习惯", "每天", "经常", "作息", "habit", "routine", "usually"},
     "goal": {"目标", "想要", "打算", "希望", "goal", "want", "plan"},

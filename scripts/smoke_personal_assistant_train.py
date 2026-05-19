@@ -141,6 +141,34 @@ def main() -> int:
         assert status_val in ("applied", "partially_applied"), f"Expected applied, got {status_val}"
         print(f"[8] Status: {status_val}")
 
+        # --- Search: keyword ---
+        search_hg_result = json.loads(provider.handle_tool_call("memory", {
+            "action": "search", "query": "火锅", "locale": "zh",
+        }))
+        hg_facts = search_hg_result.get("facts", [])
+        assert len(hg_facts) >= 1, f"Search '火锅' returned 0 facts: {search_hg_result}"
+        print(f"[9] Search '火锅': {len(hg_facts)} facts found")
+
+        # --- Search: natural query ---
+        search_nl_result = json.loads(provider.handle_tool_call("memory", {
+            "action": "search", "query": "我现在喜欢吃什么", "locale": "zh",
+        }))
+        nl_facts = search_nl_result.get("facts", [])
+        assert len(nl_facts) >= 1, f"Search '我现在喜欢吃什么' returned 0 facts: {search_nl_result}"
+        content_joined = " ".join(str(f.get("summary", "")) for f in nl_facts)
+        assert "火锅" in content_joined, (
+            f"Expected 火锅 in natural query results, got: {content_joined}"
+        )
+        print(f"[10] Search '我现在喜欢吃什么': {len(nl_facts)} facts, 火锅 confirmed")
+
+        # --- Search: person overview ---
+        search_po_result = json.loads(provider.handle_tool_call("memory", {
+            "action": "search", "query": "段勇是谁", "locale": "zh",
+        }))
+        po_facts = search_po_result.get("facts", [])
+        assert len(po_facts) >= 1, f"Search '段勇是谁' returned 0 facts: {search_po_result}"
+        print(f"[11] Search '段勇是谁': {len(po_facts)} facts found")
+
         # --- Rollback ---
         rollback_result = json.loads(provider.handle_tool_call("memory", {
             "action": "train_rollback", "run_id": run_id2,
@@ -148,7 +176,7 @@ def main() -> int:
         assert rollback_result.get("success"), f"Rollback failed: {rollback_result}"
         rolled_back = rollback_result.get("rolled_back", 0)
         assert rolled_back >= 1, f"Expected >=1 rolled_back, got {rolled_back}"
-        print(f"[9] Rollback: {rolled_back} rolled back, errors={rollback_result.get('errors', [])}")
+        print(f"[12] Rollback: {rolled_back} rolled back, errors={rollback_result.get('errors', [])}")
 
         # Verify imports marked as rolled_back
         imports_after = provider._train_import_repo.list_by_run(run_id2)
@@ -163,7 +191,7 @@ def main() -> int:
         assert list_result.get("success"), f"List failed: {list_result}"
         runs_count = len(list_result.get("runs", []))
         assert runs_count >= 2, f"Expected >=2 runs, got {runs_count}"
-        print(f"[10] List: {runs_count} runs found")
+        print(f"[13] List: {runs_count} runs found")
 
         provider.shutdown()
 

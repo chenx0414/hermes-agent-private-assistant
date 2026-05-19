@@ -27,7 +27,7 @@ class DiaryPersonalExtractor:
         if _HABIT.search(text):
             cands.append(MemoryCandidate(category_code="habit", content_json={"zh": text}, write_action="create_stream", evidence_text=text, source_uri=evidence.source_uri, occurred_at=evidence.occurred_at, confidence=0.6))
         if _PREFERENCE.search(text):
-            cands.append(MemoryCandidate(category_code="preference", content_json={"zh": text}, write_action="create_stream", evidence_text=text, source_uri=evidence.source_uri, occurred_at=evidence.occurred_at, confidence=self._CONFIDENCE))
+            cands.append(MemoryCandidate(category_code="interest", content_json={"zh": text}, write_action="create_stream", evidence_text=text, source_uri=evidence.source_uri, occurred_at=evidence.occurred_at, confidence=self._CONFIDENCE))
         if "我" in text and not cands:
             cands.append(MemoryCandidate(category_code="personal_basic", content_json={"zh": text}, write_action="create_stream", evidence_text=text, source_uri=evidence.source_uri, occurred_at=evidence.occurred_at, confidence=0.5))
         return cands

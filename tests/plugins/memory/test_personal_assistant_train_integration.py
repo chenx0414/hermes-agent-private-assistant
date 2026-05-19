@@ -237,3 +237,61 @@ class TestTrainIntegration:
         }))
         facts = search_result.get("facts", [])
         assert len(facts) >= 1, f"Expected >=1 search fact for 火锅, got {len(facts)}"
+
+    def test_scan_then_search_natural_query_likes(self, provider, diary_dir):
+        """Natural query '我现在喜欢吃什么' returns the '火锅' preference after Train import.
+
+        Regression test for the spec acceptance criteria — verifies that
+        category vocabulary alignment between extractors and query resolver
+        enables natural-language search through the FTS/structured pipeline.
+        """
+        scan_result = json.loads(provider.handle_tool_call("memory", {
+            "action": "train_scan",
+            "path": str(diary_dir),
+            "mode": "diary",
+        }))
+        run_id = scan_result["run_id"]
+        provider.handle_tool_call("memory", {
+            "action": "train_apply",
+            "run_id": run_id,
+        })
+
+        search_result = json.loads(provider.handle_tool_call("memory", {
+            "action": "search",
+            "query": "我现在喜欢吃什么",
+            "locale": "zh",
+        }))
+        facts = search_result.get("facts", [])
+        assert len(facts) >= 1, (
+            f"Expected >=1 fact for '我现在喜欢吃什么', got {len(facts)}. "
+            f"Results: {facts}"
+        )
+        content_texts = " ".join(str(f.get("summary", "")) for f in facts)
+        assert "火锅" in content_texts, (
+            f"Expected 火锅 in search results for '我现在喜欢吃什么', "
+            f"got: {content_texts}"
+        )
+
+    def test_scan_then_search_person_overview(self, provider, diary_dir):
+        """Person-overview query '段勇是谁' returns the person's info after Train."""
+        scan_result = json.loads(provider.handle_tool_call("memory", {
+            "action": "train_scan",
+            "path": str(diary_dir),
+            "mode": "diary",
+        }))
+        run_id = scan_result["run_id"]
+        provider.handle_tool_call("memory", {
+            "action": "train_apply",
+            "run_id": run_id,
+        })
+
+        person_result = json.loads(provider.handle_tool_call("memory", {
+            "action": "search",
+            "query": "段勇是谁",
+            "locale": "zh",
+        }))
+        facts = person_result.get("facts", [])
+        assert len(facts) >= 1, (
+            f"Expected >=1 fact for '段勇是谁', got {len(facts)}. "
+            f"Results: {person_result}"
+        )

@@ -107,6 +107,22 @@ class TestPersonaSlashCommandParsing:
         # Must NOT use "scope" key
         assert "scope" not in result["args"]
 
+    def test_style_unknown_field_rejected(self):
+        """Unknown style field should return error, not be silently ignored."""
+        result = parse_persona_command(
+            "style ai_companion --tone 温柔 --unkown_field 错误"
+        )
+        assert "error" in result
+        assert "Unsupported style field" in result["error"]
+
+    def test_style_unknown_fields_return_error_message(self):
+        """Error for unknown style fields should list allowed fields."""
+        result = parse_persona_command(
+            "style ai_companion --user-adress 阿策"
+        )
+        assert "error" in result
+        assert "user_adress" in result["error"] or "user-adress" in result["error"]
+
     def test_style_no_flags(self):
         """``/persona style ai_companion`` without flags should return error."""
         result = parse_persona_command("style ai_companion")

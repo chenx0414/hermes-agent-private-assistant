@@ -5734,7 +5734,48 @@ class HermesCLI:
             print()
             print("  Usage: /personality <name>")
             print()
-    
+
+    def _handle_persona_command(self, cmd: str) -> None:
+        """Handle /persona command — manage personal assistant persona.
+
+        Delegates to the personal_assistant provider via the agent's
+        MemoryManager if available.
+        """
+        from hermes_cli.persona_cmd import format_persona_result, parse_persona_command
+
+        _, _, args_str = cmd.partition(" ")
+        parsed = parse_persona_command(args_str)
+
+        if "error" in parsed:
+            print(f"  Persona error: {parsed['error']}")
+            return
+
+        if not hasattr(self, "agent") or self.agent is None:
+            print(
+                "  Persona management requires an active session.\n"
+                "  Start a new session with /new first."
+            )
+            return
+
+        memory_manager = getattr(self.agent, "_memory_manager", None)
+        if memory_manager is None:
+            print(
+                "  No memory provider active.\n"
+                "  Configure a memory provider in config.yaml:\n"
+                "    memory:\n"
+                "      provider: personal_assistant"
+            )
+            return
+
+        result = memory_manager.call_memory_action(
+            provider_name="personal_assistant",
+            action=parsed["action"],
+            args=parsed["args"],
+        )
+
+        print()
+        print(format_persona_result(parsed["action"], result))
+
     def _handle_cron_command(self, cmd: str):
         """Handle the /cron command to manage scheduled tasks."""
         import shlex
@@ -6210,6 +6251,8 @@ class HermesCLI:
         elif canonical == "personality":
             # Use original case (handler lowercases the personality name itself)
             self._handle_personality_command(cmd_original)
+        elif canonical == "persona":
+            self._handle_persona_command(cmd_original)
         elif canonical == "retry":
             retry_msg = self.retry_last()
             if retry_msg and hasattr(self, '_pending_input'):

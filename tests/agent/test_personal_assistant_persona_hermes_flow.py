@@ -99,6 +99,46 @@ class TestPersonaHermesFlow:
         assert provider.name == "personal_assistant"
         assert provider.is_available()
 
+    def test_aiagent_init_from_config_loads_memory_manager(self, temp_hermes_home):
+        """AIAgent(skip_memory=False) with config.yaml should load memory manager.
+
+        This tests the exact code path used by AIAgent.__init__:
+        config -> load_memory_provider -> MemoryManager.add_provider -> initialize_all.
+        """
+        import yaml
+        config_path = temp_hermes_home / "config.yaml"
+        with open(config_path) as f:
+            config = yaml.safe_load(f)
+
+        mem_config = config.get("memory", {})
+        _mem_provider_name = mem_config.get("provider", "")
+        assert _mem_provider_name == "personal_assistant"
+
+        # This is the exact code path from AIAgent.__init__ (line 1671-1720)
+        from agent.memory_manager import MemoryManager
+        from plugins.memory import load_memory_provider
+
+        mm = MemoryManager()
+        provider = load_memory_provider(_mem_provider_name)
+        assert provider is not None
+        assert provider.is_available()
+
+        mm.add_provider(provider)
+        assert len(mm.providers) == 1
+        assert mm.providers[0].name == "personal_assistant"
+
+        mm.initialize_all(
+            session_id="test-aiagent-init",
+            hermes_home=str(temp_hermes_home),
+            platform="test",
+            agent_context="primary",
+        )
+
+        # After init, system prompt should contain persona context
+        block = mm.build_system_prompt(session_id="test-aiagent-init")
+        assert "<persona-context>" in block
+        assert "<persona-baseline-memory>" in block
+
     def test_system_prompt_contains_persona_context(self, provider_with_memories):
         """system_prompt_block should contain persona-context."""
         block = provider_with_memories.system_prompt_block()

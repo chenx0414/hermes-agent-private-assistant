@@ -127,6 +127,21 @@ def parse_persona_command(args_str: str) -> dict[str, Any]:
                 "error": "No style attributes specified. Usage: /persona style <key> --tone <value> [--verbosity ...]",
             }
 
+        # Validate style fields against allowed set (spec section 7.4)
+        _ALLOWED_STYLE_FIELDS = {
+            "tone", "verbosity", "initiative", "user_address",
+            "closeness", "custom_instructions",
+        }
+        unknown = [k for k in style if k not in _ALLOWED_STYLE_FIELDS]
+        if unknown:
+            return {
+                "action": "",
+                "error": (
+                    f"Unsupported style field(s): {', '.join(unknown)}. "
+                    f"Allowed: {', '.join(sorted(_ALLOWED_STYLE_FIELDS))}"
+                ),
+            }
+
     elif action == "persona_preview":
         if not remaining:
             return {"action": "", "error": "Persona key required. Usage: /persona preview <key> [--limit N]"}

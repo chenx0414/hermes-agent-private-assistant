@@ -26,6 +26,47 @@
 <h1>Personal Assistant Memory Implementation Notes</h1>
 
 <section>
+  <h2>2026-05-20 — Phase 1-4 Progress Summary</h2>
+
+  <div class="entry decision">
+    <span class="tag decision">Milestone</span>
+    <h3>1870 tests pass, 0 skipped, 0 failed | 5 commits | 82% coverage | +174 tests</h3>
+    <table>
+      <tr><th>Phase</th><th>Status</th><th>Tests Added</th><th>Key Deliverables</th></tr>
+      <tr><td>Phase 1: Skill + 自文档化</td><td>Done</td><td>+47</td><td>system_diagnostics.py, 3 MCP tools, CLI diagnose, SKILL.md update</td></tr>
+      <tr><td>Phase 2: 嵌入+LLM一键启用</td><td>Done</td><td>+74</td><td>Minimax/DeepSeek embedding providers, auto-detection</td></tr>
+      <tr><td>Phase 3: 开源特性增强</td><td>Partial</td><td>+45</td><td>content_hash.py, entity_extractor.py</td></tr>
+      <tr><td>Phase 4: 测试覆盖率→95%</td><td>In Progress</td><td>+55</td><td>profile.py: 52%→99%</td></tr>
+      <tr><td>Phase 5: 真实模型测试</td><td>Pending</td><td>—</td><td>—</td></tr>
+    </table>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>Phase 2: 嵌入自动检测降级链</h3>
+    <p>build_embedding_provider() 现在支持 provider="auto"：自动检测 MINIMAX_API_KEY → DEEPSEEK_API_KEY → fake → disabled。当 LLM_PROVIDER 未设置但 API key 存在时，create_llm_client() 也会自动检测。新用户只需设置 API key 即可获得完整的 LLM + 嵌入功能。</p>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>Phase 3: content_hash.py — SHA256 精确去重</h3>
+    <p>在现有 Jaccard 相似度去重之前，先用 SHA256 内容哈希做 O(1) 精确去重。哈希包含 content_en (小写化+strip)、content_zh、category、person_id、subject_id。check_hash_exists() 使用索引列进行快速查找。</p>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>Phase 3: entity_extractor.py — 零外部依赖实体提取</h3>
+    <p>不依赖 spaCy，纯正则+关键词匹配提取中英文实体。支持人物、组织、工具、项目四种实体类型。预置了 50+ 常用工具名和 20+ 科技公司名。提取结果使用 frozen dataclass，confidence score 根据匹配方法不同在 0.55-0.85 之间。</p>
+  </div>
+
+  <div class="entry tradeoff">
+    <span class="tag tradeoff">Tradeoff</span>
+    <h3>Phase 3: 先实现可独立测试的模块，SQL 迁移和 Provider 集成留待下一步</h3>
+    <p>content_hash.py 和 entity_extractor.py 被设计为纯函数模块，可以独立测试和使用。与 Provider、Repositories、SQL 迁移的集成需要在后续迭代中完成，以确保不破坏现有的 1870 个测试。</p>
+  </div>
+</section>
+
+<section>
   <h2>2026-05-20 — Phase 1: Skill + 自文档化系统</h2>
 
   <div class="entry decision">

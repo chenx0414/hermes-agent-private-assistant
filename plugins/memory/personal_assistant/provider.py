@@ -1041,15 +1041,33 @@ class PersonalAssistantProvider(MemoryProvider):
         """Check if new content duplicates an existing version in the stream.
 
         Returns a dict with version_id if duplicate found, or None.
-        Uses Jaccard similarity on word sets for efficient comparison.
+        Uses SHA256 content hash (O(1)) first, then Jaccard similarity.
         """
         try:
+            # Phase 3: Content-addressable dedup first (Claude-Mem inspired)
+            content_en = (new_content.get("en") or "").lower()
+            content_zh = (new_content.get("zh") or "").lower()
+            if content_en or content_zh:
+                from plugins.memory.personal_assistant.content_hash import (
+                    compute_content_hash,
+                    check_hash_exists,
+                )
+                content_hash = compute_content_hash(
+                    content_en=content_en,
+                    content_zh=content_zh,
+                )
+                existing_stream_id = check_hash_exists(self._conn, content_hash.hash)
+                if existing_stream_id:
+                    # Exact match found - O(1) dedup
+                    return {"version_id": existing_stream_id, "similarity": 1.0, "method": "content_hash"}
+
+            # Fallback: Jaccard word-set similarity
             versions = self._version_repo.get_by_stream(stream_id, limit=10)
             if not versions:
                 return None
 
-            new_en = (new_content.get("en") or "").lower()
-            new_zh = (new_content.get("zh") or "").lower()
+            new_en = content_en
+            new_zh = content_zh
             new_words = set(new_en.split()) | set(new_zh)
 
             if len(new_words) < 2:

@@ -146,7 +146,7 @@ class TestCheckHashExists:
         )
         conn.commit()
         result = check_hash_exists(conn, "abc123")
-        assert result == "s1"
+        assert result == "v1"  # Returns version_id
 
     def test_hash_found_returns_first_match(self):
         from plugins.memory.personal_assistant.content_hash import check_hash_exists

@@ -59,21 +59,45 @@ def compute_content_hash(
 def check_hash_exists(conn: Any, content_hash: str) -> str | None:
     """Check if a content hash already exists in memory_versions.
 
+    Searches in the value_json column for stored content_hash values.
+    Also checks the dedicated content_hash column (migration 013) if present.
+
     Args:
         conn: SQLite database connection
         content_hash: The SHA256 hex digest to look up
 
     Returns:
-        The stream_id of an existing matching version, or None if not found.
+        The version_id of an existing matching version, or None if not found.
     """
     if not content_hash:
         return None
 
-    cursor = conn.execute(
-        "SELECT stream_id FROM memory_versions "
-        "WHERE content_hash = ? AND content_hash != '' "
-        "ORDER BY created_at DESC LIMIT 1",
-        (content_hash,),
-    )
-    row = cursor.fetchone()
-    return row[0] if row else None
+    # Try dedicated column first (migration 013)
+    try:
+        cursor = conn.execute(
+            "SELECT version_id FROM memory_versions "
+            "WHERE content_hash = ? AND content_hash != '' "
+            "ORDER BY created_at DESC LIMIT 1",
+            (content_hash,),
+        )
+        row = cursor.fetchone()
+        if row:
+            return row[0]
+    except Exception:
+        pass
+
+    # Fallback: search in value_json
+    try:
+        cursor = conn.execute(
+            "SELECT version_id, value_json FROM memory_versions "
+            "WHERE json_extract(value_json, '$.content_hash') = ? "
+            "ORDER BY created_at DESC LIMIT 1",
+            (content_hash,),
+        )
+        row = cursor.fetchone()
+        if row:
+            return row[0]
+    except Exception:
+        pass
+
+    return None

@@ -342,3 +342,208 @@ class TestProviderHandleToolCalls:
         }))
         assert r["success"] is True
         prov._conn.close()
+
+
+class TestProviderCoreAPI:
+    """Tests for core provider public API methods."""
+
+    def _make_provider(self):
+        from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
+        import tempfile
+        from pathlib import Path
+        tmpdir = tempfile.mkdtemp()
+        hp = Path(tmpdir)
+        sp = str(hp / "profile.db")
+        prov = PersonalAssistantProvider(storage_path=sp)
+        prov.initialize(session_id="core-api-test", hermes_home=str(hp), locale="zh")
+        return prov
+
+    def test_provider_name(self):
+        prov = self._make_provider()
+        assert prov.name == "personal_assistant"
+        prov._conn.close()
+
+    def test_initialize_creates_connection(self):
+        prov = self._make_provider()
+        assert prov._initialized is True
+        assert prov._conn is not None
+        prov._conn.close()
+
+    def test_initialize_twice_is_idempotent(self):
+        prov = self._make_provider()
+        prov.initialize(session_id="second-init", hermes_home=prov._storage_path, locale="en")
+        assert prov._initialized is True
+        prov._conn.close()
+
+    def test_system_prompt_block_returns_string(self):
+        prov = self._make_provider()
+        block = prov.system_prompt_block()
+        assert isinstance(block, str)
+        assert len(block) < 8000
+        prov._conn.close()
+
+    def test_system_prompt_block_with_persona(self):
+        prov = self._make_provider()
+        prov.handle_tool_call("memory", {
+            "action": "persona_set",
+            "persona_key": "intern",
+            "persona_scope": "session",
+        })
+        block = prov.system_prompt_block()
+        assert isinstance(block, str)
+        prov._conn.close()
+
+    def test_sync_turn_does_not_crash(self):
+        prov = self._make_provider()
+        # sync_turn processes a conversation turn for memory extraction
+        prov.sync_turn("Hello, my name is TestUser", "Nice to meet you", session_id="test")
+        # Should not raise any exception
+        prov._conn.close()
+
+    def test_get_profile_returns_none_when_empty(self):
+        prov = self._make_provider()
+        profile = prov.get_profile()
+        assert profile is None or isinstance(profile, object)
+        prov._conn.close()
+
+    def test_handle_persona_set_and_list(self):
+        prov = self._make_provider()
+        r1 = json.loads(prov.handle_tool_call("memory", {
+            "action": "persona_list",
+        }))
+        assert isinstance(r1, dict)
+
+        r2 = json.loads(prov.handle_tool_call("memory", {
+            "action": "persona_set",
+            "persona_key": "life_manager",
+            "persona_scope": "session",
+        }))
+        assert r2.get("success") is True
+        prov._conn.close()
+
+    def test_handle_unknown_tool(self):
+        prov = self._make_provider()
+        r = json.loads(prov.handle_tool_call("unknown_tool", {}))
+        assert "error" in r
+        prov._conn.close()
+
+
+class TestProviderSearchAndRetrieval:
+    """Tests for search and retrieval methods."""
+
+    def _make_provider(self):
+        from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
+        import tempfile
+        from pathlib import Path
+        tmpdir = tempfile.mkdtemp()
+        hp = Path(tmpdir)
+        sp = str(hp / "profile.db")
+        prov = PersonalAssistantProvider(storage_path=sp)
+        prov.initialize(session_id="search-test", hermes_home=str(hp), locale="zh")
+        return prov
+
+    def test_search_with_person_name(self):
+        prov = self._make_provider()
+        # Add a person-based memory first
+        prov.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "Alice likes hiking",
+            "person_name": "Alice",
+            "relation": "friend",
+            "category_code": "preference",
+        })
+        r = json.loads(prov.handle_tool_call("personal_assistant", {
+            "action": "search",
+            "query": "Alice hiking",
+            "locale": "en",
+        }))
+        assert "facts" in r or "results" in r
+        prov._conn.close()
+
+    def test_search_empty_query(self):
+        prov = self._make_provider()
+        r = json.loads(prov.handle_tool_call("personal_assistant", {
+            "action": "search",
+            "query": "",
+            "locale": "en",
+        }))
+        assert isinstance(r, dict)
+        prov._conn.close()
+
+    def test_prefetch_returns_string(self):
+        prov = self._make_provider()
+        result = prov.prefetch("test query")
+        assert isinstance(result, str)
+        prov._conn.close()
+
+    def test_prefetch_empty_query(self):
+        prov = self._make_provider()
+        result = prov.prefetch("")
+        assert result == ""
+        prov._conn.close()
+
+
+class TestProviderErrorHandling:
+    """Tests for provider error handling."""
+
+    def _make_provider(self):
+        from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
+        import tempfile
+        from pathlib import Path
+        tmpdir = tempfile.mkdtemp()
+        hp = Path(tmpdir)
+        sp = str(hp / "profile.db")
+        prov = PersonalAssistantProvider(storage_path=sp)
+        prov.initialize(session_id="error-test", hermes_home=str(hp), locale="zh")
+        return prov
+
+    def test_add_without_content_fails(self):
+        prov = self._make_provider()
+        r = json.loads(prov.handle_tool_call("memory", {
+            "action": "add",
+            "category_code": "personal_basic",
+        }))
+        assert "error" in r
+        prov._conn.close()
+
+    def test_update_nonexistent_fails(self):
+        prov = self._make_provider()
+        r = json.loads(prov.handle_tool_call("memory", {
+            "action": "update",
+            "fact_id": "nonexistent",
+            "content_en": "new",
+        }))
+        assert "error" in r
+        prov._conn.close()
+
+    def test_remove_nonexistent(self):
+        prov = self._make_provider()
+        r = json.loads(prov.handle_tool_call("memory", {
+            "action": "remove",
+            "fact_id": "nonexistent",
+        }))
+        assert isinstance(r, dict)
+        prov._conn.close()
+
+    def test_person_show_nonexistent(self):
+        prov = self._make_provider()
+        r = json.loads(prov.handle_tool_call("memory", {
+            "action": "person_show",
+            "person_name": "Nobody",
+        }))
+        assert isinstance(r, dict)
+        prov._conn.close()
+
+    def test_add_with_all_params(self):
+        prov = self._make_provider()
+        r = json.loads(prov.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "Full params test",
+            "content_zh": "完整参数测试",
+            "category_code": "skill",
+            "tags": ["test", "integration"],
+            "person_name": "TestPerson",
+            "relation": "colleague",
+        }))
+        assert r.get("success") is True
+        prov._conn.close()

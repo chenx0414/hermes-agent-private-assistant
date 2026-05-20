@@ -73,6 +73,7 @@ class MemoryQueryResolution:
     person_reference: str | None
     relation_type: str | None
     category_code: str | None
+    category_is_explicit: bool = False  # True if category was explicitly provided, not inferred
     query_terms: tuple[str, ...] = field(default_factory=tuple)
     include_history: bool = False
     reasons: tuple[str, ...] = field(default_factory=tuple)
@@ -378,6 +379,7 @@ class MemoryQueryResolver:
             person_reference=resolved_person_ref,
             relation_type=resolved_relation_type,
             category_code=resolved_category,
+            category_is_explicit=category_code is not None,
             query_terms=tuple(query_terms),
             include_history=resolved_include_history,
             reasons=tuple(reasons),

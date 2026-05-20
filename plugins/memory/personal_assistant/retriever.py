@@ -180,10 +180,17 @@ class MemoryRetriever:
         fts_candidates: list[dict] = []
         search_index = MemorySearchIndexRepository(self.conn)
         if search_index.is_available():
+            # When category was inferred from query text (not explicitly set),
+            # don't filter FTS by inferred category. This allows cross-category
+            # text matches (e.g. "日料" → inferred "interest", but memory stored
+            # as "preference"). Explicit category filters are still applied.
+            fts_category = resolution.category_code
+            if resolution.query_terms and not resolution.category_is_explicit:
+                fts_category = None
             fts_results = search_index.search(
                 owner_user_id=owner_user_id,
                 query=resolution.original_query,
-                category_code=resolution.category_code,
+                category_code=fts_category,
                 subject_person_id=resolution.subject_person_id,
                 related_person_id=resolution.related_person_id,
                 limit=50,
@@ -518,10 +525,23 @@ class MemoryRetriever:
         category_code = row.get("category_code", "")
         summary = row.get("summary", "").lower()
         value_json_str = row.get("value_json", "{}")
+
+        # Parse value_json for content text matching (handles \uXXXX escaped CJK)
+        value_json_text = ""
         if isinstance(value_json_str, str):
-            value_json_lower = value_json_str.lower()
-        else:
-            value_json_lower = ""
+            try:
+                value_dict = json.loads(value_json_str)
+                if isinstance(value_dict, dict):
+                    content = value_dict.get("content", "")
+                    if isinstance(content, dict):
+                        value_json_text = " ".join(
+                            v for v in content.values() if isinstance(v, str)
+                        )
+                    elif isinstance(content, str):
+                        value_json_text = content
+            except (json.JSONDecodeError, TypeError):
+                value_json_text = value_json_str
+        value_json_lower = value_json_text.lower()
 
         query_text = resolution.normalized_query.lower()
         query_terms = resolution.query_terms

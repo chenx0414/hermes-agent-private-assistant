@@ -460,12 +460,219 @@ class OpenAICompatibleEmbeddingProvider:
 
 
 # =============================================================================
-# Provider Factory (Per spec Section 7.2)
+# Minimax Embedding Provider (NEW — Phase 2)
+# =============================================================================
+
+
+class MinimaxEmbeddingProvider:
+    """Minimax embedding provider using the /embeddings endpoint.
+
+    Reuses the same API key and base URL as the LLM client.
+    Endpoint: {base_url}/embeddings
+    Auth: Bearer token from MINIMAX_API_KEY
+    Model: MiniMax-M2.7-highspeed
+    """
+
+    name: str = "minimax"
+    model: str = "MiniMax-M2.7-highspeed"
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = "https://api.minimaxi.com/anthropic",
+        timeout_seconds: float = 5.0,
+    ) -> None:
+        self._api_key = api_key
+        self._base_url = base_url.rstrip("/")
+        self.timeout_seconds = timeout_seconds
+
+    def is_available(self) -> bool:
+        return bool(self._api_key and self._base_url)
+
+    def embed_texts(
+        self, texts: list[str], *, timeout_seconds: float | None = None
+    ) -> list[EmbeddingResult]:
+        if not self.is_available():
+            return []
+
+        timeout = timeout_seconds or self.timeout_seconds
+        url = f"{self._base_url}/embeddings"
+
+        payload = {
+            "model": self.model,
+            "input": texts,
+        }
+
+        return self._make_request(url, payload, timeout)
+
+    def _make_request(
+        self, url: str, payload: dict, timeout: float
+    ) -> list[EmbeddingResult]:
+        import urllib.request
+        import urllib.error
+        import json as json_module
+
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+
+        try:
+            req = urllib.request.Request(
+                url,
+                data=json_module.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                result_data = json_module.loads(response.read().decode("utf-8"))
+
+            results = []
+            for item in result_data.get("data", []):
+                embedding = item.get("embedding", [])
+                if embedding:
+                    normalized = l2_normalize(embedding)
+                    results.append(
+                        EmbeddingResult(
+                            vector=normalized,
+                            provider=self.name,
+                            model=self.model,
+                            dim=len(normalized),
+                        )
+                    )
+                else:
+                    results.append(
+                        EmbeddingResult(
+                            vector=(),
+                            provider=self.name,
+                            model=self.model,
+                            dim=0,
+                        )
+                    )
+            return results
+
+        except (
+            urllib.error.URLError,
+            urllib.error.HTTPError,
+            TimeoutError,
+            json_module.JSONDecodeError,
+            Exception,
+        ):
+            return []
+
+
+# =============================================================================
+# DeepSeek Embedding Provider (NEW — Phase 2)
+# =============================================================================
+
+
+class DeepSeekEmbeddingProvider:
+    """DeepSeek embedding provider using the /embeddings endpoint.
+
+    Reuses the same API key and base URL as the LLM client.
+    Endpoint: {base_url}/embeddings
+    Auth: Bearer token from DEEPSEEK_API_KEY
+    Model: deepseek-v4-flash
+    """
+
+    name: str = "deepseek"
+    model: str = "deepseek-v4-flash"
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = "https://api.deepseek.com/anthropic",
+        timeout_seconds: float = 5.0,
+    ) -> None:
+        self._api_key = api_key
+        self._base_url = base_url.rstrip("/")
+        self.timeout_seconds = timeout_seconds
+
+    def is_available(self) -> bool:
+        return bool(self._api_key and self._base_url)
+
+    def embed_texts(
+        self, texts: list[str], *, timeout_seconds: float | None = None
+    ) -> list[EmbeddingResult]:
+        if not self.is_available():
+            return []
+
+        timeout = timeout_seconds or self.timeout_seconds
+        url = f"{self._base_url}/embeddings"
+
+        payload = {
+            "model": self.model,
+            "input": texts,
+        }
+
+        return self._make_request(url, payload, timeout)
+
+    def _make_request(
+        self, url: str, payload: dict, timeout: float
+    ) -> list[EmbeddingResult]:
+        import urllib.request
+        import urllib.error
+        import json as json_module
+
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+
+        try:
+            req = urllib.request.Request(
+                url,
+                data=json_module.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                result_data = json_module.loads(response.read().decode("utf-8"))
+
+            results = []
+            for item in result_data.get("data", []):
+                embedding = item.get("embedding", [])
+                if embedding:
+                    normalized = l2_normalize(embedding)
+                    results.append(
+                        EmbeddingResult(
+                            vector=normalized,
+                            provider=self.name,
+                            model=self.model,
+                            dim=len(normalized),
+                        )
+                    )
+                else:
+                    results.append(
+                        EmbeddingResult(
+                            vector=(),
+                            provider=self.name,
+                            model=self.model,
+                            dim=0,
+                        )
+                    )
+            return results
+
+        except (
+            urllib.error.URLError,
+            urllib.error.HTTPError,
+            TimeoutError,
+            json_module.JSONDecodeError,
+            Exception,
+        ):
+            return []
+
+
+# =============================================================================
+# Provider Factory (Updated with auto-detection — Phase 2)
 # =============================================================================
 
 
 def build_embedding_provider(config: EmbeddingConfig) -> EmbeddingProvider:
     """Build an embedding provider based on config.
+
+    Supports auto-detection: when provider="auto", tries providers in order:
+    minimax → deepseek → fake → disabled
 
     Args:
         config: EmbeddingConfig instance
@@ -473,13 +680,37 @@ def build_embedding_provider(config: EmbeddingConfig) -> EmbeddingProvider:
     Returns:
         EmbeddingProvider implementation
     """
+    import os
+
     if not config.enabled:
         return DisabledEmbeddingProvider()
 
-    if config.provider == "fake":
+    provider_name = config.provider.lower() if config.provider else "auto"
+
+    # --- Explicit providers ---
+    if provider_name == "disabled":
+        return DisabledEmbeddingProvider()
+
+    if provider_name == "fake":
         return FakeEmbeddingProvider()
 
-    if config.provider == "openai_compatible":
+    if provider_name == "minimax":
+        api_key = os.environ.get(config.api_key_env or "MINIMAX_API_KEY", "")
+        return MinimaxEmbeddingProvider(
+            api_key=api_key,
+            base_url=config.base_url or "https://api.minimaxi.com/anthropic",
+            timeout_seconds=config.timeout_seconds,
+        )
+
+    if provider_name == "deepseek":
+        api_key = os.environ.get(config.api_key_env or "DEEPSEEK_API_KEY", "")
+        return DeepSeekEmbeddingProvider(
+            api_key=api_key,
+            base_url=config.base_url or "https://api.deepseek.com/anthropic",
+            timeout_seconds=config.timeout_seconds,
+        )
+
+    if provider_name == "openai_compatible":
         return OpenAICompatibleEmbeddingProvider(
             base_url=config.base_url,
             api_key_env=config.api_key_env,
@@ -488,7 +719,30 @@ def build_embedding_provider(config: EmbeddingConfig) -> EmbeddingProvider:
             timeout_seconds=config.timeout_seconds,
         )
 
-    # Default to disabled
+    # --- Auto-detection (provider_name == "auto") ---
+    if provider_name == "auto":
+        # Try Minimax first
+        minimax_key = os.environ.get("MINIMAX_API_KEY", "")
+        if minimax_key:
+            return MinimaxEmbeddingProvider(
+                api_key=minimax_key,
+                base_url=config.base_url or "https://api.minimaxi.com/anthropic",
+                timeout_seconds=config.timeout_seconds,
+            )
+
+        # Try DeepSeek second
+        deepseek_key = os.environ.get("DEEPSEEK_API_KEY", "")
+        if deepseek_key:
+            return DeepSeekEmbeddingProvider(
+                api_key=deepseek_key,
+                base_url=config.base_url or "https://api.deepseek.com/anthropic",
+                timeout_seconds=config.timeout_seconds,
+            )
+
+        # Fallback to fake (always available for testing)
+        return FakeEmbeddingProvider()
+
+    # Unknown explicit provider — default to disabled
     return DisabledEmbeddingProvider()
 
 

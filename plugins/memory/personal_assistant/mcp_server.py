@@ -839,50 +839,15 @@ def _handle_quick_setup(args: dict) -> str:
 
 def _handle_memory_guide(args: dict) -> str:
     """Generate a personalized usage guide based on current system config."""
-    from plugins.memory.personal_assistant.system_diagnostics import generate_usage_guide
+    from plugins.memory.personal_assistant.system_diagnostics import (
+        generate_usage_guide,
+        build_system_config,
+    )
 
     prov = _get_provider()
     topic = args.get("topic", "quickstart")
 
-    # Build config dict from current provider state
-    config: dict = {}
-
-    # LLM status
-    try:
-        llm_status = prov.get_llm_status()
-        config["llm_enabled"] = llm_status.get("enabled", False)
-        config["llm_provider"] = llm_status.get("provider", "none")
-    except Exception:
-        config["llm_enabled"] = False
-        config["llm_provider"] = "none"
-
-    # Embeddings status
-    try:
-        emb_status = prov.get_embedding_status()
-        config["embeddings_enabled"] = emb_status.get("enabled", False)
-        config["embeddings_provider"] = emb_status.get("provider_name", "disabled")
-    except Exception:
-        config["embeddings_enabled"] = False
-        config["embeddings_provider"] = "disabled"
-
-    # Persona status
-    config["persona_active"] = getattr(prov, "_active_persona_key", None) is not None
-    config["persona_key"] = getattr(prov, "_active_persona_key", None)
-
-    # FTS status
-    config["fts_available"] = getattr(prov, "_search_index_available", False)
-
-    # Total memories
-    try:
-        stats_raw = prov.handle_tool_call("personal_assistant", {
-            "action": "stats",
-            "locale": "zh",
-        })
-        stats = json.loads(stats_raw)
-        config["total_memories"] = stats.get("total_facts", 0)
-    except Exception:
-        config["total_memories"] = 0
-
+    config = build_system_config(prov)
     guide = generate_usage_guide(topic, config)
     return json.dumps({
         "success": True,

@@ -180,6 +180,19 @@ def create_llm_client(
     """
     provider = provider or os.environ.get("LLM_PROVIDER", "").strip().lower()
     if not provider or provider == "none":
+        # Auto-detect: check for known API keys
+        for candidate in ["minimax", "deepseek"]:
+            cfg = DEFAULT_PROVIDERS.get(candidate, {})
+            api_key_env = cfg.get("api_key_env", "")
+            if api_key_env and os.environ.get(api_key_env):
+                logger.info(
+                    "Auto-detected LLM provider '%s' from %s environment variable",
+                    candidate, api_key_env,
+                )
+                provider = candidate
+                break
+
+    if not provider or provider == "none":
         # Allow direct config without named provider
         if base_url and model and api_key:
             return AnthropicCompatibleClient(

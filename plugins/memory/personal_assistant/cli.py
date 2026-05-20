@@ -678,14 +678,27 @@ def _handle_diagnose(provider, args) -> None:
         format_health_report_markdown,
     )
 
-    report = run_health_check(provider)
+    try:
+        report = run_health_check(provider)
+    except Exception as e:
+        print(f"Error: Failed to run system diagnostics: {e}", file=__import__("sys").stderr)
+        __import__("sys").exit(1)
+
+    verbose = getattr(args, "verbose", False)
 
     if getattr(args, "json", False):
         print(format_health_report_json(report))
     elif getattr(args, "markdown", False):
         print(format_health_report_markdown(report))
     else:
-        print(format_health_report_text(report))
+        text = format_health_report_text(report)
+        if verbose:
+            text += "\n\n--- Verbose Details ---"
+            for name, check in report.checks.items():
+                text += f"\n\n[{name}] status={check.status}"
+                for k, v in check.details.items():
+                    text += f"\n  {k}: {v}"
+        print(text)
 
 
 def _handle_train(provider, args) -> None:

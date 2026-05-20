@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
-@dataclass
+@dataclass(frozen=True)
 class CheckResult:
     """Result of a single health check."""
 
@@ -21,7 +21,7 @@ class CheckResult:
     details: dict[str, Any] = field(default_factory=dict)
 
 
-@dataclass
+@dataclass(frozen=True)
 class SystemHealthReport:
     """Complete system health report."""
 
@@ -109,6 +109,8 @@ def _check_fts(provider: Any) -> CheckResult:
 
 def _check_embeddings(provider: Any) -> CheckResult:
     """Check embedding/vector search status."""
+    import os
+
     try:
         emb_status = provider.get_embedding_status()
     except Exception:
@@ -118,11 +120,19 @@ def _check_embeddings(provider: Any) -> CheckResult:
         )
 
     if not emb_status.get("enabled"):
+        env = emb_status.get("environment", {})
+        # Mask any API keys in environment details
+        safe_env = {}
+        for k, v in env.items():
+            if "API_KEY" in k:
+                safe_env[k] = mask_api_key(v)
+            else:
+                safe_env[k] = v
         return CheckResult(
             status="disabled",
             details={
                 "reason": "Embeddings not enabled",
-                "config": emb_status.get("environment", {}),
+                "config": safe_env,
             },
         )
 
@@ -360,6 +370,54 @@ def generate_env_template(provider: str | None = None) -> str:
 # =============================================================================
 # Usage Guide Generation
 # =============================================================================
+
+def build_system_config(provider: Any) -> dict[str, Any]:
+    """Build a system configuration snapshot from the provider.
+
+    Returns a dict suitable for feeding to generate_usage_guide().
+    """
+    import json as json_module
+
+    config: dict[str, Any] = {}
+
+    # LLM status
+    try:
+        llm_status = provider.get_llm_status()
+        config["llm_enabled"] = llm_status.get("enabled", False)
+        config["llm_provider"] = llm_status.get("provider", "none")
+    except Exception:
+        config["llm_enabled"] = False
+        config["llm_provider"] = "none"
+
+    # Embeddings status
+    try:
+        emb_status = provider.get_embedding_status()
+        config["embeddings_enabled"] = emb_status.get("enabled", False)
+        config["embeddings_provider"] = emb_status.get("provider_name", "disabled")
+    except Exception:
+        config["embeddings_enabled"] = False
+        config["embeddings_provider"] = "disabled"
+
+    # Persona status
+    config["persona_active"] = getattr(provider, "_active_persona_key", None) is not None
+    config["persona_key"] = getattr(provider, "_active_persona_key", None)
+
+    # FTS status
+    config["fts_available"] = getattr(provider, "_search_index_available", False)
+
+    # Total memories
+    try:
+        stats_raw = provider.handle_tool_call("personal_assistant", {
+            "action": "stats",
+            "locale": "zh",
+        })
+        stats = json_module.loads(stats_raw)
+        config["total_memories"] = stats.get("total_facts", 0)
+    except Exception:
+        config["total_memories"] = 0
+
+    return config
+
 
 def generate_usage_guide(topic: str, config: dict[str, Any]) -> str:
     """Generate a personalized usage guide based on current configuration.

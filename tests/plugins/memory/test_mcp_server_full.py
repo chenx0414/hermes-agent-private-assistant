@@ -71,6 +71,7 @@ class TestMCPToolRegistration:
         "memory_persona_list", "memory_persona_get", "memory_persona_set",
         "memory_persona_style", "memory_persona_preview", "memory_persona_reset",
         "memory_persona_create", "memory_persona_delete", "memory_persona_status",
+        "memory_persona_guide",
     ]
 
     TRAIN_TOOLS = [
@@ -98,8 +99,8 @@ class TestMCPToolRegistration:
             assert tool_name in registered_names, f"Missing tool: {tool_name}"
 
     def test_tool_count_is_complete(self, mcp_module):
-        """TOOLS should contain at least 48 tools."""
-        assert len(mcp_module.TOOLS) >= 48, f"Expected >= 48 tools, got {len(mcp_module.TOOLS)}"
+        """TOOLS should contain at least 49 tools."""
+        assert len(mcp_module.TOOLS) >= 49, f"Expected >= 49 tools, got {len(mcp_module.TOOLS)}"
 
     def test_all_tools_have_handler(self, mcp_module):
         """Every tool in TOOLS must have a matching handler."""
@@ -713,3 +714,69 @@ class TestFTSStatus:
         result = mcp_module._handle_fts_status({})
         data = json.loads(result)
         assert "how_to_improve" in data
+
+
+# ============================================================================
+# Persona Guide Tests (Item 6)
+# ============================================================================
+
+
+class TestPersonaGuide:
+    """Verify persona interaction UX improvements."""
+
+    def test_persona_guide_tool_registered(self, mcp_module):
+        """memory_persona_guide should be in TOOLS."""
+        names = {t["name"] for t in mcp_module.TOOLS}
+        assert "memory_persona_guide" in names
+
+    def test_persona_guide_has_handler(self, mcp_module):
+        """memory_persona_guide should have handler."""
+        assert "memory_persona_guide" in mcp_module.HANDLERS
+
+    def test_persona_guide_returns_success(self, mcp_module, provider):
+        """Should return successful guide dict."""
+        result = mcp_module._handle_persona_guide({})
+        data = json.loads(result)
+        assert data.get("success") is True
+
+    def test_persona_guide_includes_builtin_personas(self, mcp_module, provider):
+        """Should describe all builtin personas."""
+        result = mcp_module._handle_persona_guide({})
+        data = json.loads(result)
+        builtins = data.get("builtin_personas", {})
+        assert "ai_companion" in builtins
+        assert "life_manager" in builtins
+        assert "intern" in builtins
+
+    def test_persona_guide_includes_switch_instructions(self, mcp_module, provider):
+        """Should include how to switch personas."""
+        result = mcp_module._handle_persona_guide({})
+        data = json.loads(result)
+        assert "how_to_switch_persona" in data
+
+    def test_persona_guide_includes_customize_instructions(self, mcp_module, provider):
+        """Should include how to customize personas."""
+        result = mcp_module._handle_persona_guide({})
+        data = json.loads(result)
+        assert "how_to_customize" in data
+
+    def test_persona_guide_includes_common_scenarios(self, mcp_module, provider):
+        """Should include common usage scenarios."""
+        result = mcp_module._handle_persona_guide({})
+        data = json.loads(result)
+        assert "common_scenarios" in data
+
+    def test_persona_guide_includes_tips(self, mcp_module, provider):
+        """Should include usage tips."""
+        result = mcp_module._handle_persona_guide({})
+        data = json.loads(result)
+        assert "tips" in data
+
+    def test_persona_guide_scenarios_have_commands(self, mcp_module, provider):
+        """Each scenario should provide concrete commands."""
+        result = mcp_module._handle_persona_guide({})
+        data = json.loads(result)
+        for scenario in data.get("common_scenarios", []):
+            assert "scenario" in scenario
+            assert "solution" in scenario
+            assert "commands" in scenario

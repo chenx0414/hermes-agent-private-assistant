@@ -682,6 +682,123 @@ def _handle_fts_status(args: dict) -> str:
         return json.dumps({"success": False, "error": str(e)})
 
 
+def _handle_persona_guide(args: dict) -> str:
+    """Return comprehensive persona usage guide."""
+    guide = {
+        "success": True,
+        "title": "人设系统使用指南 - Persona System Guide",
+        "overview": (
+            "人设系统让你可以定制 Hermes 的行为风格、记忆检索策略和交互方式。"
+            "内置三个人设分别适用于不同场景，你也可以创建自定义人设。"
+        ),
+        "builtin_personas": {
+            "ai_companion": {
+                "name": "AI 伴侣",
+                "description": "温暖、亲切的伙伴风格，适合日常聊天和情感交流",
+                "best_for": ["日常对话", "情感支持", "闲聊互动"],
+                "tone": "warm",
+                "verbosity": "medium",
+                "initiative": "moderate",
+                "quick_switch": '使用 memory_persona_set persona_key="ai_companion" 切换',
+            },
+            "life_manager": {
+                "name": "生活管家",
+                "description": "高效、务实的管理风格，适合处理任务和规划",
+                "best_for": ["任务管理", "日程规划", "项目跟踪"],
+                "tone": "neutral",
+                "verbosity": "concise",
+                "initiative": "action_oriented",
+                "quick_switch": '使用 memory_persona_set persona_key="life_manager" 切换',
+            },
+            "intern": {
+                "name": "实习生",
+                "description": "虚心、好奇的学习风格，适合探索和问答",
+                "best_for": ["学习探索", "问题解答", "代码研究"],
+                "tone": "neutral",
+                "verbosity": "verbose",
+                "initiative": "gentle",
+                "quick_switch": '使用 memory_persona_set persona_key="intern" 切换',
+            },
+        },
+        "how_to_switch_persona": {
+            "quick_switch": "使用 memory_persona_set 工具，传入 persona_key 即可切换",
+            "set_as_default": "添加 persona_scope='default' 使该人设成为默认",
+            "set_for_session": "添加 persona_scope='session' 和 session_id 使该人设在当前会话生效",
+            "check_current": "使用 memory_persona_status 查看当前激活的人设",
+            "list_all": "使用 memory_persona_list 查看所有可用人设",
+            "preview_effect": "使用 memory_persona_preview 预览人设激活后的 system prompt 效果",
+        },
+        "how_to_customize": {
+            "step1_adjust_style": (
+                "使用 memory_persona_style 调整当前人设的风格参数:\n"
+                "  - tone: 语气 (warm/neutral/professional/playful)\n"
+                "  - verbosity: 详细程度 (concise/medium/verbose)\n"
+                "  - initiative: 主动性 (gentle/moderate/action_oriented)\n"
+                "  - user_address: 称谓 (如 小马、老板、buddy)"
+            ),
+            "step2_create_custom": (
+                "使用 memory_persona_create 创建全新的人设:\n"
+                '  - persona_key: 唯一标识符，如 "my_coach"\n'
+                '  - display_name: 显示名称，如 "我的教练"\n'
+                "  - description: 人设描述\n"
+                "  - base_prompt: 基础系统提示词\n"
+                "  - tone/verbosity/initiative: 风格参数"
+            ),
+            "step3_reset": (
+                "使用 memory_persona_reset 将人设重置为出厂默认配置。"
+                "仅重置风格覆盖，不会删除人设本身。"
+            ),
+            "step4_delete": (
+                "使用 memory_persona_delete 删除自定义人设。"
+                "内置人设不可删除。"
+            ),
+        },
+        "common_scenarios": [
+            {
+                "scenario": "想要助手更温暖亲切",
+                "solution": "切换为 ai_companion 人设并自定义 user_address",
+                "commands": [
+                    'memory_persona_set persona_key="ai_companion" persona_scope="default"',
+                    'memory_persona_style persona_key="ai_companion" user_address="小马"',
+                ],
+            },
+            {
+                "scenario": "需要高效的任务管理助手",
+                "solution": "切换为 life_manager 人设",
+                "commands": [
+                    'memory_persona_set persona_key="life_manager" persona_scope="default"',
+                ],
+            },
+            {
+                "scenario": "创建一个专属的学习教练",
+                "solution": "创建自定义人设并设置风格",
+                "commands": [
+                    'memory_persona_create persona_key="study_coach" display_name="学习教练" description="帮助我高效学习和总结知识" base_prompt="你是一位专业的学习教练，帮助用户理解和掌握新知识。" tone="professional" verbosity="verbose"',
+                    'memory_persona_set persona_key="study_coach" persona_scope="default"',
+                ],
+            },
+            {
+                "scenario": "临时切换人设体验效果",
+                "solution": "先预览再切换，不满意可重置",
+                "commands": [
+                    'memory_persona_preview persona_key="intern"',
+                    'memory_persona_set persona_key="intern" persona_scope="session"',
+                    'memory_persona_reset persona_key="intern"',  # 如果效果不理想
+                ],
+            },
+        ],
+        "tips": [
+            "切换人设不会丢失已有记忆，记忆与人设是独立的",
+            "使用 memory_persona_preview 可以在切换前预览效果",
+            "自定义人设的 key 只能包含小写字母、数字和下划线",
+            "persona_scope='default' 的设置会持久化，session 仅在当前会话有效",
+            "可以随时用 memory_persona_reset 恢复出厂默认配置",
+            "人设的 user_address 会体现在 Hermes 称呼你的方式中",
+        ],
+    }
+    return json.dumps(guide, ensure_ascii=False, indent=2)
+
+
 def _handle_help(args: dict) -> str:
     """Return categorized help for all available MCP tools."""
     help_data = {
@@ -1169,6 +1286,14 @@ TOOLS = [
             "properties": {},
         },
     },
+    {
+        "name": "memory_persona_guide",
+        "description": "显示完整的人设系统使用指南：内置人设介绍、如何切换、如何自定义、常见场景、使用技巧。Hermes 应优先使用此工具回答人设相关问题。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+        },
+    },
 
     # --- Train Management ---
     {
@@ -1395,6 +1520,7 @@ HANDLERS = {
     "memory_persona_create": _handle_persona_create,
     "memory_persona_delete": _handle_persona_delete,
     "memory_persona_status": _handle_persona_status,
+    "memory_persona_guide": _handle_persona_guide,
     # Train
     "memory_train_scan": _handle_train_scan,
     "memory_train_report": _handle_train_report,

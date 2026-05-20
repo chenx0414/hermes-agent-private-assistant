@@ -569,3 +569,86 @@ class TestLLMStatus:
         assert "provider" in status
         assert "client_available" in status
         assert "how_to_enable" in status
+
+
+# ============================================================================
+# Opportunity Status Tests (Item 4)
+# ============================================================================
+
+
+class TestOpportunityStatus:
+    """Verify opportunity discovery status reporting."""
+
+    def test_opportunity_status_tool_registered(self, mcp_module):
+        """memory_opportunity_status should be in TOOLS."""
+        names = {t["name"] for t in mcp_module.TOOLS}
+        assert "memory_opportunity_status" in names
+
+    def test_opportunity_status_has_handler(self, mcp_module):
+        """memory_opportunity_status should have handler."""
+        assert "memory_opportunity_status" in mcp_module.HANDLERS
+
+    def test_opportunity_status_returns_success(self, mcp_module, provider):
+        """Should return successful status dict."""
+        result = mcp_module._handle_opportunity_status({})
+        data = json.loads(result)
+        assert data.get("success") is True
+
+    def test_opportunity_status_includes_system_enabled(self, mcp_module, provider):
+        """Should include system_enabled flag."""
+        result = mcp_module._handle_opportunity_status({})
+        data = json.loads(result)
+        assert "system_enabled" in data
+
+    def test_opportunity_status_includes_trigger_conditions(self, mcp_module, provider):
+        """Should include trigger conditions."""
+        result = mcp_module._handle_opportunity_status({})
+        data = json.loads(result)
+        assert "trigger_conditions" in data
+
+    def test_opportunity_status_includes_automatic_triggers(self, mcp_module, provider):
+        """Should document automatic triggers."""
+        result = mcp_module._handle_opportunity_status({})
+        data = json.loads(result)
+        triggers = data.get("trigger_conditions", {})
+        assert "automatic_triggers" in triggers
+
+    def test_opportunity_status_includes_manual_triggers(self, mcp_module, provider):
+        """Should document manual triggers."""
+        result = mcp_module._handle_opportunity_status({})
+        data = json.loads(result)
+        triggers = data.get("trigger_conditions", {})
+        assert "manual_triggers" in triggers
+
+    def test_opportunity_status_includes_throttling(self, mcp_module, provider):
+        """Should include throttling rules."""
+        result = mcp_module._handle_opportunity_status({})
+        data = json.loads(result)
+        triggers = data.get("trigger_conditions", {})
+        assert "throttling" in triggers
+
+    def test_opportunity_status_includes_summary(self, mcp_module, provider):
+        """Should include human-readable summary."""
+        result = mcp_module._handle_opportunity_status({})
+        data = json.loads(result)
+        assert "summary" in data
+
+    def test_opportunity_status_includes_how_to_use(self, mcp_module, provider):
+        """Should include usage instructions."""
+        result = mcp_module._handle_opportunity_status({})
+        data = json.loads(result)
+        assert "how_to_use" in data
+
+    def test_opportunity_status_includes_active_count(self, mcp_module, provider):
+        """Should include active opportunity count."""
+        result = mcp_module._handle_opportunity_status({})
+        data = json.loads(result)
+        assert "active_opportunity_count" in data
+
+    def test_provider_get_opportunity_status(self, provider):
+        """Provider should have get_opportunity_status method."""
+        status = provider.get_opportunity_status()
+        assert isinstance(status, dict)
+        assert "system_enabled" in status
+        assert "trigger_conditions" in status
+        assert "active_opportunity_count" in status

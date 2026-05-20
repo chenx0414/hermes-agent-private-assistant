@@ -4633,6 +4633,123 @@ class PersonalAssistantProvider(MemoryProvider):
 
         return status
 
+    def get_opportunity_status(self) -> dict:
+        """Get comprehensive opportunity discovery system status.
+
+        Returns clear information about trigger conditions, last scan time,
+        active opportunity count, and how to use the system.
+
+        Per spec: docx/spec/04_机会发现触发透明度_spec.md
+        """
+        status = {
+            "success": True,
+            "system_enabled": False,
+            "active_opportunity_count": 0,
+            "total_opportunity_count": 0,
+            "active_opportunities": [],
+            "trigger_conditions": {},
+            "last_scan_info": {},
+        }
+
+        # Check if opportunity engine is available
+        if self._opportunity_engine is None:
+            status["summary"] = "机会发现系统未初始化。使用 memory_opportunity_scan 触发扫描。"
+            status["system_enabled"] = False
+            return status
+
+        status["system_enabled"] = True
+
+        # Get active opportunities from database
+        try:
+            cursor = self._conn.execute(
+                """
+                SELECT id, opportunity_type, title, score, status,
+                       created_at
+                FROM opportunities
+                WHERE owner_user_id = ?
+                ORDER BY created_at DESC
+                """,
+                (self._get_default_user_id(),)
+            )
+            all_rows = [dict(row) for row in cursor.fetchall()]
+
+            status["total_opportunity_count"] = len(all_rows)
+
+            active = [r for r in all_rows if r.get("status") in ("active", "pending", "accepted")]
+            status["active_opportunity_count"] = len(active)
+            status["active_opportunities"] = [
+                {
+                    "id": r["id"],
+                    "type": r.get("opportunity_type", ""),
+                    "title": r.get("title", ""),
+                    "score": r.get("score", 0),
+                    "status": r.get("status", ""),
+                    "created_at": str(r.get("created_at", "")),
+                }
+                for r in active[:5]
+            ]
+
+            # Last scan info from most recent opportunity
+            if all_rows:
+                latest = all_rows[0]
+                status["last_scan_info"] = {
+                    "last_opportunity_created": str(latest.get("created_at", "")),
+                    "last_opportunity_type": latest.get("opportunity_type", ""),
+                    "last_opportunity_title": latest.get("title", ""),
+                }
+        except Exception:
+            pass
+
+        # Trigger conditions documentation
+        status["trigger_conditions"] = {
+            "automatic_triggers": [
+                {
+                    "trigger": "after_memory_add",
+                    "description": "每次通过 memory_add 添加新记忆后自动触发机会扫描",
+                    "frequency": "每次添加记忆时",
+                },
+                {
+                    "trigger": "after_memory_update",
+                    "description": "每次通过 memory_update 更新记忆后自动触发机会扫描",
+                    "frequency": "每次更新记忆时",
+                },
+            ],
+            "manual_triggers": [
+                {
+                    "trigger": "memory_opportunity_scan",
+                    "description": "用户或 Hermes 手动触发全量扫描所有记忆",
+                    "frequency": "按需",
+                },
+            ],
+            "scoring": {
+                "explicit_threshold": 0.45,
+                "prefetch_threshold": 0.70,
+                "turn_start_threshold": 0.80,
+                "description": "评分阈值决定机会是否被推荐。阈值越低越容易触发推荐。",
+            },
+            "throttling": {
+                "shown_cooldown_hours": 24,
+                "dismiss_throttle_count": 2,
+                "description": "已展示的机会24小时内不会重复推荐；同类机会被驳回2次后将减速推荐",
+            },
+        }
+
+        status["summary"] = (
+            f"机会发现系统已启用。共有 {status['active_opportunity_count']} 个活跃机会"
+            f"（总计 {status['total_opportunity_count']} 个）。"
+            f"系统在每次添加/更新记忆后自动触发扫描，也可通过 memory_opportunity_scan 手动触发。"
+        )
+
+        status["how_to_use"] = (
+            "自动触发: 每次 add/update 记忆后自动扫描\n"
+            "手动扫描: 使用 memory_opportunity_scan 触发全量扫描\n"
+            "查看机会: 使用 memory_opportunity_list 查看活跃机会\n"
+            "接受机会: 使用 memory_opportunity_accept <id> 接受机会\n"
+            "规划动作: 接受后使用 memory_opportunity_action_plan <id> 规划具体步骤"
+        )
+
+        return status
+
 
 def _profile_from_db(db_persona: dict) -> "PersonaProfile":
     """Build a PersonaProfile from database row data.

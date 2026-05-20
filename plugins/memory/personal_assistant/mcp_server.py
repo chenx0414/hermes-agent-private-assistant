@@ -622,6 +622,16 @@ def _handle_llm_status(args: dict) -> str:
         return json.dumps({"success": False, "error": str(e)})
 
 
+def _handle_opportunity_status(args: dict) -> str:
+    """Dedicated opportunity status tool."""
+    prov = _get_provider()
+    try:
+        status = prov.get_opportunity_status()
+        return json.dumps(status, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return json.dumps({"success": False, "error": str(e)})
+
+
 def _handle_help(args: dict) -> str:
     """Return categorized help for all available MCP tools."""
     help_data = {
@@ -933,6 +943,14 @@ TOOLS = [
                 "opportunity_id": {"type": "integer", "description": "Opportunity ID to complete"},
             },
             "required": ["opportunity_id"],
+        },
+    },
+    {
+        "name": "memory_opportunity_status",
+        "description": "显示机会发现系统状态：触发条件、最近扫描时间、活跃机会数量、评分阈值、节流规则。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
         },
     },
     {
@@ -1303,6 +1321,7 @@ HANDLERS = {
     "memory_opportunity_snooze": _handle_opportunity_snooze,
     "memory_opportunity_accept": _handle_opportunity_accept,
     "memory_opportunity_complete": _handle_opportunity_complete,
+    "memory_opportunity_status": _handle_opportunity_status,
     "memory_opportunity_action_plan": _handle_opportunity_action_plan,
     "memory_opportunity_action_list": _handle_opportunity_action_list,
     "memory_opportunity_action_confirm": _handle_opportunity_action_confirm,

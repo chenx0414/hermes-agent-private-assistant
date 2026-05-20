@@ -2689,51 +2689,12 @@ class PersonalAssistantProvider(MemoryProvider):
             if not rows:
                 return []
 
-            from dataclasses import dataclass, field
-
-            @dataclass
-            class LikeResult:
-                stream_id: int
-                version_id: int
-                owner_user_id: int
-                title: str = ""
-                summary: str = ""
-                value_json: str = ""
-                recorded_at: str = ""
-                valid_from: str = ""
-                subject_person_id: int = 0
-                related_person_id: int | None = None
-                category_id: int = 0
-                subject_display_name: str = ""
-                related_display_name: str = ""
-                category_code: str = "general"
-                category_name: str = "General"
-                score: float = 0.1  # Low score since it's a fallback
-                match_reasons: tuple = ("like_fallback",)
-                semantic_score: float | None = None
-                tags: list = field(default_factory=list)
-
             facts = []
+            columns = [desc[0] for desc in cursor.description]
             for row in rows:
-                r = LikeResult(
-                    stream_id=row[0],
-                    version_id=row[1],
-                    owner_user_id=row[2],
-                    title=row[3] or "",
-                    summary=row[4] or "",
-                    value_json=row[5] or "{}",
-                    recorded_at=str(row[6]) if row[6] else "",
-                    valid_from=str(row[7]) if row[7] else "",
-                    subject_person_id=row[8] or 0,
-                    related_person_id=row[9],
-                    category_id=row[10] or 0,
-                    subject_display_name=row[11] or "",
-                    related_display_name=row[12] or "",
-                    category_code=row[13] or "general",
-                    category_name=row[14] or "General",
-                )
+                r = dict(zip(columns, row))
 
-                value_dict = self._parse_value_json(r.value_json)
+                value_dict = self._parse_value_json(r.get("value_json", "{}"))
                 content_raw = value_dict.get("content", "") if isinstance(value_dict, dict) else ""
                 if isinstance(content_raw, str):
                     content_text = content_raw
@@ -2742,28 +2703,28 @@ class PersonalAssistantProvider(MemoryProvider):
                 else:
                     content_text = ""
                 if not content_text:
-                    content_text = r.summary or ""
+                    content_text = r.get("summary", "") or ""
 
                 facts.append({
-                    "id": str(r.version_id),
-                    "stream_id": str(r.stream_id),
-                    "version_id": str(r.version_id),
-                    "category": r.category_name,
-                    "category_code": r.category_code,
+                    "id": str(r.get("version_id", "")),
+                    "stream_id": str(r.get("stream_id", "")),
+                    "version_id": str(r.get("version_id", "")),
+                    "category": r.get("category_name", "General"),
+                    "category_code": r.get("category_code", "general"),
                     "content": content_text,
-                    "summary": r.summary,
-                    "title": r.title,
-                    "tags": r.tags,
-                    "score": r.score,
-                    "match_reasons": list(r.match_reasons),
+                    "summary": r.get("summary", ""),
+                    "title": r.get("title", ""),
+                    "tags": [],
+                    "score": 0.1,
+                    "match_reasons": ["like_fallback"],
                     "subject_person": {
-                        "id": r.subject_person_id,
-                        "display_name": r.subject_display_name,
+                        "id": r.get("subject_person_id", 0),
+                        "display_name": r.get("subject_display_name", ""),
                         "is_primary": False,
                     },
                     "related_person": None,
-                    "valid_from": r.valid_from,
-                    "recorded_at": r.recorded_at,
+                    "valid_from": str(r.get("valid_from", "")),
+                    "recorded_at": str(r.get("recorded_at", "")),
                     "is_current": True,
                 })
 
@@ -4879,6 +4840,51 @@ class PersonalAssistantProvider(MemoryProvider):
         )
 
         return status
+
+    def get_fts_status(self) -> dict:
+        """Get FTS5 search index status for diagnostics.
+
+        Per spec Item 5: provides visibility into FTS5 search configuration.
+        """
+        from .search_index import build_fts_query, build_cjk_ngrams
+
+        search_index = getattr(self, "_search_index", None)
+        fts_available = search_index.is_available() if search_index and hasattr(search_index, "is_available") else False
+
+        doc_count = 0
+        try:
+            if fts_available:
+                cursor = self._conn.execute("SELECT COUNT(*) FROM memory_search_fts")
+                doc_count = cursor.fetchone()[0]
+        except Exception:
+            pass
+
+        test_query = "测试"
+        test_fts = build_fts_query(test_query)
+        test_ngrams = build_cjk_ngrams(test_query, min_n=1, max_n=4)
+
+        return {
+            "success": True,
+            "fts5_available": fts_available,
+            "indexed_documents": doc_count,
+            "tokenizer": "unicode61 + CJK n-gram (1-4 char)",
+            "cjk_ngram_config": {
+                "min_n": 1,
+                "max_n": 4,
+                "description": "单字到四字 n-gram，支持短词匹配",
+            },
+            "fallback_enabled": True,
+            "fallback_type": "SQL LIKE on summary and title",
+            "test_query": {
+                "input": test_query,
+                "fts_query": test_fts,
+                "cjk_ngrams": test_ngrams,
+            },
+            "how_to_improve": (
+                "如需更好的中文分词效果，可安装 jieba: pip install jieba\n"
+                "当前使用 CJK n-gram (1-4 字) + LIKE 回退，满足大多数中文搜索需求。"
+            ),
+        }
 
 
 def _profile_from_db(db_persona: dict) -> "PersonaProfile":

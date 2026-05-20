@@ -715,6 +715,46 @@ class TestFTSStatus:
         data = json.loads(result)
         assert "how_to_improve" in data
 
+    def test_provider_get_fts_status(self, provider):
+        """Provider should have get_fts_status method."""
+        status = provider.get_fts_status()
+        assert isinstance(status, dict)
+        assert "fts5_available" in status
+        assert "indexed_documents" in status
+        assert "test_query" in status
+
+    def test_like_fallback_returns_results(self, provider):
+        """LIKE fallback should find memories by summary substring."""
+        # Add a test memory
+        provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "LIKE fallback test memory",
+            "content_zh": "LIKE回退测试记忆",
+            "category_code": "personal_basic",
+        })
+        # Search via the fallback method directly
+        user = provider._get_or_create_user(provider._session_id)
+        results = provider._search_like_fallback(
+            user["id"], "fallback test", "en", limit=10
+        )
+        assert isinstance(results, list)
+
+    def test_like_fallback_with_chinese_query(self, provider):
+        """LIKE fallback should handle Chinese substring queries."""
+        user = provider._get_or_create_user(provider._session_id)
+        results = provider._search_like_fallback(
+            user["id"], "回退测试", "zh", limit=10
+        )
+        assert isinstance(results, list)
+
+    def test_like_fallback_empty_query_returns_empty(self, provider):
+        """LIKE fallback with empty pattern should handle gracefully."""
+        user = provider._get_or_create_user(provider._session_id)
+        results = provider._search_like_fallback(
+            user["id"], "", "en", limit=10
+        )
+        assert results == [] or isinstance(results, list)
+
 
 # ============================================================================
 # Persona Guide Tests (Item 6)

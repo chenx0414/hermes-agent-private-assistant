@@ -205,7 +205,7 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
                 source_time=commit.authored_at,
                 metadata_json={"author_name": commit.author_name},
             )
-            ev_hash = hashlib.sha256(evidence_text.encode("utf-8")).hexdigest()[:16]
+            ev_hash = hashlib.sha256(evidence_text.encode("utf-8")).hexdigest()[:32]
             if not provider._train_evidence_repo.exists_hash(ev_hash, run_id):
                 ev_record = provider._train_evidence_repo.create(
                     run_id=run_id, source_id=src_record["id"],
@@ -263,7 +263,7 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
                         source_time=commit.authored_at,
                         metadata_json={"author_name": commit.author_name},
                     )
-                    diff_hash = hashlib.sha256(diff_text.encode("utf-8")).hexdigest()[:16]
+                    diff_hash = hashlib.sha256(diff_text.encode("utf-8")).hexdigest()[:32]
                     if not provider._train_evidence_repo.exists_hash(diff_hash, run_id):
                         diff_ev_record = provider._train_evidence_repo.create(
                             run_id=run_id, source_id=diff_src_record["id"],

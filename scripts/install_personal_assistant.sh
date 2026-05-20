@@ -67,29 +67,32 @@ $PYTHON -m pip install anthropic --quiet 2>/dev/null || warn "anthropic SDK opti
 DB_PATH="$HERMES_HOME/plugins/personal_assistant/profile.db"
 log "Initializing database at $DB_PATH..."
 
-$PYTHON -c "
-import sys
-sys.path.insert(0, '$INSTALL_DIR')
+$PYTHON - "$INSTALL_DIR" "$DB_PATH" "$HERMES_HOME" << 'PYEOF'
+import sys, json
+install_dir = sys.argv[1]
+db_path = sys.argv[2]
+hermes_home = sys.argv[3]
+sys.path.insert(0, install_dir)
 from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
-prov = PersonalAssistantProvider(storage_path='$DB_PATH')
-prov.initialize(session_id='install-check', hermes_home='$HERMES_HOME', locale='zh')
+prov = PersonalAssistantProvider(storage_path=db_path)
+prov.initialize(session_id='install-check', hermes_home=hermes_home, locale='zh')
 
 # Verify initialization
-cursor = prov._conn.execute(\"SELECT COUNT(*) as cnt FROM memory_categories\")
+cursor = prov._conn.execute("SELECT COUNT(*) as cnt FROM memory_categories")
 count = cursor.fetchone()['cnt']
 print(f'  Categories: {count}')
 
-cursor = prov._conn.execute(\"SELECT COUNT(*) as cnt FROM assistant_personas\")
+cursor = prov._conn.execute("SELECT COUNT(*) as cnt FROM assistant_personas")
 count = cursor.fetchone()['cnt']
 print(f'  Personas: {count}')
 
-cursor = prov._conn.execute(\"SELECT COUNT(*) as cnt FROM app_users\")
+cursor = prov._conn.execute("SELECT COUNT(*) as cnt FROM app_users")
 count = cursor.fetchone()['cnt']
 print(f'  Users: {count}')
 
 prov._conn.close()
 print('Database initialized successfully.')
-"
+PYEOF
 
 # --- 6. Configure environment ---
 ENV_FILE="$HERMES_HOME/config/env"

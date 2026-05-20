@@ -21,6 +21,12 @@ def _generate_run_id() -> str:
     return f"tr_{now.strftime('%Y%m%d_%H%M%S')}_{randint(1000,9999)}"
 
 
+def _next_candidate_id_for_run(candidates: list, run_id: str) -> int:
+    """Generate the next candidate_id for a given run."""
+    existing = [c.candidate_id for c in candidates if hasattr(c, 'candidate_id')]
+    return max(existing) + 1 if existing else 1
+
+
 def _default_owner_id(provider: Any) -> int:
     user = provider._user_repo.get_or_create(username="owner", display_name="Owner")
     return user["id"]
@@ -87,6 +93,7 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
         ])
     total_evidence = 0
     all_candidates: list = []
+    all_evidence_records: list = []  # accumulated for optional LLM pass
     person_summary = {"reused": 0, "new_candidates": 0, "ambiguous": 0, "skipped_weak": 0}
 
     for src in sources:
@@ -98,7 +105,7 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
         )
         evidence_list = parse_source(src)
         for ev in evidence_list:
-            ev_hash = hashlib.sha256(ev.evidence_text.encode("utf-8")).hexdigest()[:16]
+            ev_hash = hashlib.sha256(ev.evidence_text.encode("utf-8")).hexdigest()[:32]
             if provider._train_evidence_repo.exists_hash(ev_hash, run_id):
                 continue
             ev_record = provider._train_evidence_repo.create(
@@ -108,6 +115,7 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
                 sensitivity=ev.sensitivity,
             )
             total_evidence += 1
+            all_evidence_records.append(ev_record)
 
             # Person resolution per evidence
             person_candidates = person_resolver.extract_references(ev, owner_user_id=owner_id)
@@ -318,18 +326,21 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
 
     # Optional LLM-powered extraction
     if use_llm and hasattr(provider, '_llm_extractor') and provider._llm_extractor is not None:
+        import logging as _logging
+        _llm_logger = _logging.getLogger(__name__)
         try:
             llm_extractor = provider._llm_extractor
             if llm_extractor.is_available():
                 from .train_models import MemoryCandidate
                 llm_count = 0
-                for ev in all_evidence[:20]:  # limit LLM calls
-                    if ev.evidence_text and len(ev.evidence_text.strip()) > 20:
+                for ev_record in all_evidence_records[:20]:  # limit LLM calls
+                    ev_text = getattr(ev_record, 'evidence_text', '') or str(ev_record)
+                    if ev_text and len(ev_text.strip()) > 20:
                         llm_facts = llm_extractor.extract_facts(
-                            ev.evidence_text, locale="zh", max_facts=3,
+                            ev_text, locale="zh", max_facts=3,
                         )
                         for lf in llm_facts:
-                            candidate_id = _next_candidate_id(provider, run_id)
+                            candidate_id = _next_candidate_id_for_run(all_candidates, run_id)
                             all_candidates.append(MemoryCandidate(
                                 candidate_id=candidate_id,
                                 run_id=run_id,
@@ -338,15 +349,14 @@ def action_train_scan(provider: Any, args: dict[str, Any]) -> dict[str, Any]:
                                 content_zh=lf.get("content_zh", ""),
                                 content_en=lf.get("content_en", ""),
                                 confidence=lf.get("confidence", 0.5),
-                                evidence_text=lf.get("evidence_text", ev.evidence_text),
+                                evidence_text=lf.get("evidence_text", ev_text),
                                 decision_status="needs_review",
                             ))
                             llm_count += 1
                 if llm_count > 0:
-                    logger = __import__('logging').getLogger(__name__)
-                    logger.info("LLM extracted %d additional candidates", llm_count)
+                    _llm_logger.info("LLM extracted %d additional candidates", llm_count)
         except Exception:
-            pass
+            _llm_logger.warning("LLM extraction failed in train scan", exc_info=True)
 
     # Planning
     plan = TrainPlanner().plan(all_candidates)

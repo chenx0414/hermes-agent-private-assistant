@@ -190,7 +190,16 @@ HANDLERS = {
     "memory_persona_list": _handle_persona_list,
     "memory_persona_set": _handle_persona_set,
     "memory_persona_style": _handle_persona_style,
+    "memory_stats": _handle_stats,
 }
+
+
+def _handle_stats(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("personal_assistant", {
+        "action": "stats",
+        "locale": args.get("locale", "en"),
+    })
 
 
 def _run_stdio_server() -> None:

@@ -17,8 +17,12 @@ from urllib.parse import urlparse
 class DashboardHandler(BaseHTTPRequestHandler):
     provider = None
 
-    def log_message(self, format, *args):
-        pass  # Suppress logs
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
 
     def do_GET(self):
         path = urlparse(self.path).path
@@ -45,8 +49,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     self._json({"success": False, "error": "Provider not initialized"}, 500)
                     return
 
-                action = args.pop("action", "")
-                result = self.provider.handle_tool_call("memory", {"action": action, **args})
+                action = args.get("action", "")
+                result = self.provider.handle_tool_call("memory", {
+                    "action": action,
+                    **{k: v for k, v in args.items() if k != "action"},
+                })
                 self._json(json.loads(result))
             except json.JSONDecodeError:
                 self._json({"success": False, "error": "Invalid JSON"}, 400)
@@ -64,7 +71,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _json(self, data, status=200):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Access-Control-Allow-Origin", "http://localhost:8765")
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(json.dumps(data, ensure_ascii=False, default=str).encode())
 

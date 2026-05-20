@@ -603,3 +603,202 @@ class TestIntegrationWithProvider:
         report = run_health_check(provider)
         assert report.checks["embeddings"].status == "ok"
         assert "minimax" in str(report.checks["embeddings"].details).lower()
+
+
+class TestBuildSystemConfig:
+    """Tests for build_system_config function."""
+
+    def test_builds_config_with_llm(self):
+        from plugins.memory.personal_assistant.system_diagnostics import build_system_config
+        from unittest.mock import MagicMock
+        prov = MagicMock()
+        prov.get_llm_status.return_value = {"enabled": True, "provider": "minimax"}
+        prov.get_embedding_status.return_value = {"enabled": False, "provider_name": "disabled"}
+        prov._active_persona_key = "intern"
+        prov._search_index_available = True
+        prov.handle_tool_call.return_value = '{"total_facts": 5}'
+
+        config = build_system_config(prov)
+        assert config["llm_enabled"] is True
+        assert config["llm_provider"] == "minimax"
+        assert config["persona_active"] is True
+        assert config["persona_key"] == "intern"
+        assert config["fts_available"] is True
+
+    def test_builds_config_all_disabled(self):
+        from plugins.memory.personal_assistant.system_diagnostics import build_system_config
+        from unittest.mock import MagicMock
+        prov = MagicMock()
+        prov.get_llm_status.return_value = {"enabled": False, "provider": "none"}
+        prov.get_embedding_status.return_value = {"enabled": False, "provider_name": "disabled"}
+        prov._active_persona_key = None
+        prov._search_index_available = False
+        prov.handle_tool_call.side_effect = Exception("stats unavailable")
+
+        config = build_system_config(prov)
+        assert config["llm_enabled"] is False
+        assert config["embeddings_enabled"] is False
+        assert config["persona_active"] is False
+        assert config["fts_available"] is False
+        assert config["total_memories"] == 0  # Error fallback
+
+    def test_builds_config_handles_llm_error(self):
+        from plugins.memory.personal_assistant.system_diagnostics import build_system_config
+        from unittest.mock import MagicMock
+        prov = MagicMock()
+        prov.get_llm_status.side_effect = Exception("LLM error")
+        prov.get_embedding_status.return_value = {"enabled": False, "provider_name": "disabled"}
+        prov._active_persona_key = None
+        prov._search_index_available = True
+        prov.handle_tool_call.return_value = '{"total_facts": 0}'
+
+        config = build_system_config(prov)
+        assert config["llm_enabled"] is False  # Fallback on error
+
+
+class TestFormatHealthReportEdgeCases:
+    """Edge cases for health report formatting."""
+
+    def _make_report(self, status, checks_dict):
+        from plugins.memory.personal_assistant.system_diagnostics import SystemHealthReport, CheckResult
+        checks = {name: CheckResult(status=s, details=d) for name, (s, d) in checks_dict.items()}
+        return SystemHealthReport(status=status, checks=checks, recommendations=[])
+
+    def test_format_text_all_statuses(self):
+        from plugins.memory.personal_assistant.system_diagnostics import format_health_report_text
+        report = self._make_report("degraded", {
+            "database": ("ok", {"path": "/tmp/db"}),
+            "fts_index": ("warning", {"msg": "slow"}),
+            "embeddings": ("error", {"msg": "failed"}),
+            "llm": ("disabled", {}),
+        })
+        text = format_health_report_text(report)
+        assert "[OK]" in text
+        assert "[WARN]" in text
+        assert "[ERR]" in text
+        assert "[OFF]" in text
+
+    def test_format_markdown_with_recommendations(self):
+        from plugins.memory.personal_assistant.system_diagnostics import (
+            format_health_report_markdown, SystemHealthReport, CheckResult,
+        )
+        report = SystemHealthReport(
+            status="degraded",
+            checks={"db": CheckResult(status="ok", details={})},
+            recommendations=["Fix this", "Check that"],
+        )
+        md = format_health_report_markdown(report)
+        assert "Fix this" in md
+        assert "Check that" in md
+
+    def test_format_json_roundtrip(self):
+        from plugins.memory.personal_assistant.system_diagnostics import (
+            format_health_report_json, SystemHealthReport, CheckResult,
+        )
+        report = SystemHealthReport(
+            status="critical",
+            checks={"db": CheckResult(status="error", details={"msg": "disk full"})},
+            recommendations=["Free up disk space"],
+        )
+        json_str = format_health_report_json(report)
+        import json
+        data = json.loads(json_str)
+        assert data["status"] == "critical"
+        assert len(data["recommendations"]) == 1
+
+
+class TestRunHealthCheckDeep:
+    """Deeper health check scenarios."""
+
+    def _make_mock_provider(self, **kwargs):
+        from unittest.mock import MagicMock
+        prov = MagicMock()
+        prov.name = "personal_assistant"
+        prov._conn = kwargs.get("_conn", MagicMock())
+        prov._storage_path = kwargs.get("_storage_path", "/tmp/test.db")
+        prov._search_index_available = kwargs.get("_search_index_available", True)
+        prov._semantic_index_available = kwargs.get("_semantic_index_available", False)
+        prov._active_persona_key = kwargs.get("_active_persona_key")
+        prov.locale = kwargs.get("locale", "zh")
+
+        # Mock embedding config
+        ec = MagicMock()
+        ec.enabled = kwargs.get("embedding_enabled", False)
+        ec.provider = kwargs.get("embedding_provider", "fake")
+        prov._embedding_config = ec
+
+        # Mock embedding provider
+        ep = MagicMock()
+        ep.name = kwargs.get("ep_name", "fake")
+        ep.model = kwargs.get("ep_model", "")
+        ep.is_available.return_value = kwargs.get("ep_available", False)
+        prov._embedding_provider = ep
+
+        # Mock LLM
+        prov._llm_client = kwargs.get("_llm_client")
+        prov.get_embedding_status = kwargs.get("get_embedding_status",
+            lambda: {"success": True, "enabled": kwargs.get("embedding_enabled", False),
+                     "provider_name": kwargs.get("ep_name", "fake"),
+                     "provider_available": kwargs.get("ep_available", False),
+                     "semantic_index_count": 0})
+        prov.get_llm_status = kwargs.get("get_llm_status",
+            lambda: {"success": True, "enabled": kwargs.get("llm_enabled", False),
+                     "provider": kwargs.get("llm_provider", "none"),
+                     "client_available": kwargs.get("llm_available", False)})
+        prov.get_fts_status = kwargs.get("get_fts_status",
+            lambda: {"success": True, "fts5_available": True, "document_count": 0})
+        return prov
+
+    def test_embeddings_warning_when_configured_but_unavailable(self):
+        from plugins.memory.personal_assistant.system_diagnostics import run_health_check
+        prov = self._make_mock_provider(
+            embedding_enabled=True, ep_name="minimax", ep_available=False,
+            _conn=MagicMock(),
+        )
+        report = run_health_check(prov)
+        assert report.checks["embeddings"].status == "warning"
+
+    def test_llm_warning_when_configured_but_unavailable(self):
+        from plugins.memory.personal_assistant.system_diagnostics import run_health_check
+        prov = self._make_mock_provider(
+            llm_enabled=True, llm_provider="minimax", llm_available=False,
+            _conn=MagicMock(),
+        )
+        report = run_health_check(prov)
+        assert report.checks["llm"].status == "warning"
+
+    def test_fts_error_when_unavailable(self):
+        from plugins.memory.personal_assistant.system_diagnostics import run_health_check
+        prov = self._make_mock_provider(
+            _search_index_available=False, _conn=MagicMock(),
+        )
+        report = run_health_check(prov)
+        assert report.checks["fts_index"].status == "error"
+
+    def test_recommendations_for_embeddings_disabled(self):
+        from plugins.memory.personal_assistant.system_diagnostics import run_health_check
+        prov = self._make_mock_provider(
+            embedding_enabled=False, _conn=MagicMock(),
+        )
+        report = run_health_check(prov)
+        # Should have at least one recommendation
+        recs_lower = " ".join(report.recommendations).lower()
+        assert "embed" in recs_lower or "语义" in " ".join(report.recommendations)
+
+    def test_recommendations_for_llm_disabled(self):
+        from plugins.memory.personal_assistant.system_diagnostics import run_health_check
+        prov = self._make_mock_provider(
+            llm_enabled=False, _conn=MagicMock(),
+        )
+        report = run_health_check(prov)
+        recs_lower = " ".join(report.recommendations).lower()
+        assert "llm" in recs_lower or "minimax" in recs_lower or "智能" in " ".join(report.recommendations)
+
+    def test_recommendations_for_no_persona(self):
+        from plugins.memory.personal_assistant.system_diagnostics import run_health_check
+        prov = self._make_mock_provider(
+            _active_persona_key=None, _conn=MagicMock(),
+        )
+        report = run_health_check(prov)
+        recs = " ".join(report.recommendations)
+        assert "persona" in recs.lower() or "人设" in recs

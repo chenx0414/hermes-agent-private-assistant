@@ -117,12 +117,20 @@ class TestCheckHashExists:
         conn = sqlite3.connect(":memory:")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS memory_versions (
-                version_id TEXT PRIMARY KEY,
-                stream_id TEXT NOT NULL,
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                stream_id INTEGER NOT NULL,
+                version_no INTEGER NOT NULL DEFAULT 1,
+                valid_from TEXT NOT NULL DEFAULT (datetime('now')),
+                operation TEXT NOT NULL DEFAULT 'set',
+                summary TEXT NOT NULL DEFAULT '',
+                value_json TEXT NOT NULL DEFAULT '{}',
+                confidence REAL NOT NULL DEFAULT 1.0,
+                source_type TEXT DEFAULT '',
                 content_hash TEXT DEFAULT '',
                 content_en TEXT DEFAULT '',
                 content_zh TEXT DEFAULT '',
-                created_at TEXT DEFAULT (datetime('now'))
+                created_at TEXT DEFAULT (datetime('now')),
+                observed_at TEXT
             )
         """)
         conn.execute("""
@@ -141,23 +149,23 @@ class TestCheckHashExists:
         from plugins.memory.personal_assistant.content_hash import check_hash_exists
         conn = self._make_conn()
         conn.execute(
-            "INSERT INTO memory_versions (version_id, stream_id, content_hash) VALUES (?, ?, ?)",
-            ("v1", "s1", "abc123"),
+            "INSERT INTO memory_versions (id, stream_id, content_hash) VALUES (?, ?, ?)",
+            (1, 1, "abc123"),
         )
         conn.commit()
         result = check_hash_exists(conn, "abc123")
-        assert result == "v1"  # Returns version_id
+        assert result == "1"  # Returns version id as string
 
     def test_hash_found_returns_first_match(self):
         from plugins.memory.personal_assistant.content_hash import check_hash_exists
         conn = self._make_conn()
         conn.execute(
-            "INSERT INTO memory_versions (version_id, stream_id, content_hash) VALUES (?, ?, ?)",
-            ("v1", "s1", "abc123"),
+            "INSERT INTO memory_versions (id, stream_id, content_hash) VALUES (?, ?, ?)",
+            (1, 1, "abc123"),
         )
         conn.execute(
-            "INSERT INTO memory_versions (version_id, stream_id, content_hash) VALUES (?, ?, ?)",
-            ("v2", "s2", "abc123"),
+            "INSERT INTO memory_versions (id, stream_id, content_hash) VALUES (?, ?, ?)",
+            (2, 2, "abc123"),
         )
         conn.commit()
         result = check_hash_exists(conn, "abc123")
@@ -175,7 +183,8 @@ class TestCheckHashExists:
         conn = sqlite3.connect(":memory:")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS memory_versions (
-                version_id TEXT PRIMARY KEY,
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                stream_id INTEGER NOT NULL,
                 content_hash TEXT DEFAULT ''
             )
         """)

@@ -75,28 +75,28 @@ def check_hash_exists(conn: Any, content_hash: str) -> str | None:
     # Try dedicated column first (migration 013)
     try:
         cursor = conn.execute(
-            "SELECT version_id FROM memory_versions "
+            "SELECT id FROM memory_versions "
             "WHERE content_hash = ? AND content_hash != '' "
             "ORDER BY created_at DESC LIMIT 1",
             (content_hash,),
         )
         row = cursor.fetchone()
         if row:
-            return row[0]
+            return str(row[0])
     except Exception:
         pass
 
     # Fallback: search in value_json
     try:
         cursor = conn.execute(
-            "SELECT version_id, value_json FROM memory_versions "
+            "SELECT id, value_json FROM memory_versions "
             "WHERE json_extract(value_json, '$.content_hash') = ? "
             "ORDER BY created_at DESC LIMIT 1",
             (content_hash,),
         )
         row = cursor.fetchone()
         if row:
-            return row[0]
+            return str(row[0])
     except Exception:
         pass
 

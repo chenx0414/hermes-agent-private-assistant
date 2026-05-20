@@ -1210,6 +1210,28 @@ class PersonalAssistantProvider(MemoryProvider):
                 "is_dedup_update": True,
             }
 
+            # Phase 3: Extract entities
+            content_en = content.get("en", "")
+            content_zh = content.get("zh", "")
+            if content_en or content_zh:
+                try:
+                    from plugins.memory.personal_assistant.entity_extractor import extract_entities
+                    extraction = extract_entities(content_en + " " + content_zh, locale="auto")
+                    if extraction.entities:
+                        value_json["_entities"] = [
+                            {"name": e.name, "type": e.type.value, "original": e.original_text, "confidence": e.confidence}
+                            for e in extraction.entities
+                        ]
+                except Exception:
+                    pass
+                try:
+                    from plugins.memory.personal_assistant.content_hash import compute_content_hash
+                    value_json["content_hash"] = compute_content_hash(
+                        content_en=content_en.lower(), content_zh=content_zh.lower()
+                    ).hash
+                except Exception:
+                    pass
+
             version = self._version_repo.add(
                 stream_id=stream["id"],
                 operation="update",
@@ -1238,6 +1260,45 @@ class PersonalAssistantProvider(MemoryProvider):
             "trust_score": trust_score,
             "source_turn": source_turn,
         }
+
+        # Phase 3: Extract entities from content (Mem0-inspired)
+        content_en = content.get("en", "")
+        content_zh = content.get("zh", "")
+        if content_en or content_zh:
+            try:
+                from plugins.memory.personal_assistant.entity_extractor import (
+                    extract_entities,
+                )
+                extraction = extract_entities(
+                    content_en + " " + content_zh,
+                    locale="auto",
+                )
+                if extraction.entities:
+                    value_json["_entities"] = [
+                        {
+                            "name": e.name,
+                            "type": e.type.value,
+                            "original": e.original_text,
+                            "confidence": e.confidence,
+                        }
+                        for e in extraction.entities
+                    ]
+            except Exception:
+                pass  # Entity extraction is best-effort, never blocks writes
+
+        # Phase 3: Store content hash for O(1) dedup
+        if content_en or content_zh:
+            try:
+                from plugins.memory.personal_assistant.content_hash import (
+                    compute_content_hash,
+                )
+                content_hash = compute_content_hash(
+                    content_en=content_en.lower(),
+                    content_zh=content_zh.lower(),
+                )
+                value_json["content_hash"] = content_hash.hash
+            except Exception:
+                pass
 
         # Add version
         version = self._version_repo.add(

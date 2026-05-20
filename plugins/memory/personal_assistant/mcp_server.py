@@ -758,6 +758,139 @@ def _handle_persona_guide(args: dict) -> str:
     return json.dumps(guide, ensure_ascii=False, indent=2)
 
 
+def _handle_system_health(args: dict) -> str:
+    """Return a comprehensive system health check report."""
+    from plugins.memory.personal_assistant.system_diagnostics import (
+        run_health_check,
+        format_health_report_json,
+    )
+    prov = _get_provider()
+    report = run_health_check(prov)
+    return format_health_report_json(report)
+
+
+def _handle_quick_setup(args: dict) -> str:
+    """Generate environment variable setup instructions for the given provider."""
+    from plugins.memory.personal_assistant.system_diagnostics import generate_env_template
+
+    component = args.get("component", "all")
+    provider = args.get("provider", "")
+
+    if component == "persona":
+        persona_key = args.get("persona_key", "intern")
+        return json.dumps({
+            "success": True,
+            "component": "persona",
+            "instructions": (
+                f"在 Hermes 会话中运行: /persona set {persona_key} --default\n"
+                f"或者使用 MCP 工具: memory_persona_set(key=\"{persona_key}\", scope=\"default\")"
+            ),
+            "next_steps": [
+                f"设置 {persona_key} 人设为默认",
+                "重启会话或使用 /persona set {persona_key} --session 立即生效",
+            ],
+        }, ensure_ascii=False)
+    elif component == "llm":
+        provider = provider or "minimax"
+        template = generate_env_template(provider)
+        return json.dumps({
+            "success": True,
+            "component": "llm",
+            "provider": provider,
+            "env_template": template,
+            "next_steps": [
+                f"将上面的环境变量添加到 ~/.zshrc 或 ~/.bashrc",
+                f"重启 Hermes 会话以生效",
+                f"运行 memory_system_health 验证配置",
+            ],
+        }, ensure_ascii=False)
+    elif component == "embeddings":
+        provider = provider or "minimax"
+        return json.dumps({
+            "success": True,
+            "component": "embeddings",
+            "instructions": (
+                "嵌入功能会自动使用与 LLM 相同提供者的 API。\n"
+                f"配置 LLM ({provider}) 后，嵌入将自动启用。\n"
+                "不需要单独的嵌入配置。"
+            ),
+            "next_steps": [
+                "设置 LLM_PROVIDER 和对应的 API_KEY",
+                "重启 Hermes，嵌入将自动检测并启用",
+                "运行 memory_embedding_status 验证",
+            ],
+        }, ensure_ascii=False)
+    else:
+        # "all" - generate complete setup template
+        template = generate_env_template(None)
+        return json.dumps({
+            "success": True,
+            "component": "all",
+            "env_template": template,
+            "recommended_provider": "minimax",
+            "next_steps": [
+                "选择一个提供者，设置对应的环境变量",
+                "推荐 Minimax (国内访问最快)",
+                "设置完成后重启 Hermes",
+                "运行 memory_system_health 验证所有组件",
+            ],
+        }, ensure_ascii=False)
+
+
+def _handle_memory_guide(args: dict) -> str:
+    """Generate a personalized usage guide based on current system config."""
+    from plugins.memory.personal_assistant.system_diagnostics import generate_usage_guide
+
+    prov = _get_provider()
+    topic = args.get("topic", "quickstart")
+
+    # Build config dict from current provider state
+    config: dict = {}
+
+    # LLM status
+    try:
+        llm_status = prov.get_llm_status()
+        config["llm_enabled"] = llm_status.get("enabled", False)
+        config["llm_provider"] = llm_status.get("provider", "none")
+    except Exception:
+        config["llm_enabled"] = False
+        config["llm_provider"] = "none"
+
+    # Embeddings status
+    try:
+        emb_status = prov.get_embedding_status()
+        config["embeddings_enabled"] = emb_status.get("enabled", False)
+        config["embeddings_provider"] = emb_status.get("provider_name", "disabled")
+    except Exception:
+        config["embeddings_enabled"] = False
+        config["embeddings_provider"] = "disabled"
+
+    # Persona status
+    config["persona_active"] = getattr(prov, "_active_persona_key", None) is not None
+    config["persona_key"] = getattr(prov, "_active_persona_key", None)
+
+    # FTS status
+    config["fts_available"] = getattr(prov, "_search_index_available", False)
+
+    # Total memories
+    try:
+        stats_raw = prov.handle_tool_call("personal_assistant", {
+            "action": "stats",
+            "locale": "zh",
+        })
+        stats = json.loads(stats_raw)
+        config["total_memories"] = stats.get("total_facts", 0)
+    except Exception:
+        config["total_memories"] = 0
+
+    guide = generate_usage_guide(topic, config)
+    return json.dumps({
+        "success": True,
+        "topic": topic,
+        "guide": guide,
+    }, ensure_ascii=False)
+
+
 def _handle_help(args: dict) -> str:
     """Return categorized help for all available MCP tools."""
     help_data = {
@@ -1427,6 +1560,50 @@ TOOLS = [
         },
     },
     {
+        "name": "memory_system_health",
+        "description": "全系统健康检查：检查数据库、FTS索引、嵌入向量、LLM、人设等所有组件的健康状态，并给出修复建议。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+        },
+    },
+    {
+        "name": "memory_quick_setup",
+        "description": "一键配置向导：生成设置 LLM/嵌入/人设的环境变量模板和配置步骤。可指定 component: llm/embeddings/persona/all",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "component": {
+                    "type": "string",
+                    "description": "要配置的组件：llm, embeddings, persona, all",
+                    "enum": ["llm", "embeddings", "persona", "all"],
+                },
+                "provider": {
+                    "type": "string",
+                    "description": "LLM/嵌入提供者：minimax, deepseek, ollama",
+                },
+                "persona_key": {
+                    "type": "string",
+                    "description": "人设 key：ai_companion, life_manager, intern",
+                },
+            },
+        },
+    },
+    {
+        "name": "memory_guide",
+        "description": "根据当前配置生成个性化的记忆系统使用指南。可指定 topic: quickstart/personas/training/search/all",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "topic": {
+                    "type": "string",
+                    "description": "指南主题：quickstart, personas, training, search, all",
+                    "enum": ["quickstart", "personas", "training", "search", "all"],
+                },
+            },
+        },
+    },
+    {
         "name": "memory_help",
         "description": "显示所有可用命令的分类帮助信息和使用指南。",
         "inputSchema": {
@@ -1494,6 +1671,9 @@ HANDLERS = {
     "memory_train_candidate_reset": _handle_train_candidate_reset,
     # System
     "memory_system_status": _handle_system_status,
+    "memory_system_health": _handle_system_health,
+    "memory_quick_setup": _handle_quick_setup,
+    "memory_guide": _handle_memory_guide,
     "memory_embedding_status": _handle_embedding_status,
     "memory_llm_status": _handle_llm_status,
     "memory_fts_status": _handle_fts_status,

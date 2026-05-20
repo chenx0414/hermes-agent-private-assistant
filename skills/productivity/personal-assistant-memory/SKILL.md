@@ -13,6 +13,44 @@ metadata:
 
 Use this skill when the user asks about private facts, people connected to the user, relationships, preferences, aliases, or cross-session personal context.
 
+## Session Startup Protocol
+
+At the start of every session, before answering the user's first message:
+
+1. Call `memory_system_health` via MCP to check system status.
+2. If embedding is disabled: the system uses FTS5 keyword search only. Semantic search can be enabled by configuring an LLM provider.
+3. If LLM is not configured: memory extraction uses regex patterns. Smart extraction can be enabled by setting `LLM_PROVIDER` env var.
+4. If no persona is active: suggest setting one with `/persona set` for better memory focus.
+
+Do NOT interrupt the user with this information unless:
+- The user's first message relates to personal/private facts
+- The system is in a critically degraded state
+- The user explicitly asks about memory capabilities
+
+If the user seems confused about how to use the memory system, call `memory_guide` with `topic="quickstart"` to get a personalized guide.
+
+## Configuration Guide Protocol
+
+When the user asks "how to enable X" or the system detects missing configuration:
+
+### LLM (Smart Memory Extraction)
+- Set: `export LLM_PROVIDER=minimax` + `export MINIMAX_API_KEY=sk-cp-...`
+- Verify with MCP: `memory_llm_status`
+- After setting: restart session, LLM will auto-detect
+- Quick setup: call `memory_quick_setup(component="llm", provider="minimax")`
+
+### Embeddings (Semantic Search)
+- Embeddings use the SAME provider as LLM by default
+- If `LLM_PROVIDER=minimax`, embeddings auto-configure using Minimax API
+- Verify with MCP: `memory_embedding_status`
+- Quick enable: call `memory_quick_setup(component="embeddings")`
+
+### Personas
+- Set: `/persona set life_manager --default`
+- List: `/persona list`
+- Preview: `/persona preview intern`
+- Guide: `memory_guide(topic="personas")`
+
 ## Tool Priority
 
 For private/person questions, use this order:
@@ -84,6 +122,22 @@ If a new person is mentioned without a relationship, ask:
 ## Write Rules
 
 Save only durable facts that the user states, confirms, or corrects.
+
+### Auto-Save Triggers (save without asking)
+- User explicitly states a fact: "I like Python", "My girlfriend is Emma"
+- User corrects a previous fact: "No, actually..."
+- User shares biographical information: "I work at...", "I live in..."
+
+### Ask-Before-Save Triggers (confirm with user)
+- Ambiguous relationships: "I just met Xiao Wang"
+- Potentially temporary: "I'm trying out Vim this week"
+- Uncertain attribution: unclear if fact is about user or someone else
+
+### Never-Save Triggers
+- Assistant's own reasoning, plans, or guesses
+- Temporary task state or progress
+- Raw tool output not confirmed as fact
+- Emotional expressions without factual content: "I'm tired today"
 
 Good `personal_assistant` memories:
 

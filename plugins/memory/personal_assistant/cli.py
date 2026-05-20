@@ -58,6 +58,12 @@ def register_cli(subparsers) -> None:
     search_cmd.add_argument("--query", "-q", required=True, help="Search query")
     search_cmd.add_argument("--locale", "-l", default="en", help="Language")
 
+    # hermes personal_assistant diagnose
+    diag_cmd = sub.add_parser("diagnose", help="Run system health diagnostics")
+    diag_cmd.add_argument("--json", action="store_true", help="Output as JSON")
+    diag_cmd.add_argument("--markdown", action="store_true", help="Output as Markdown")
+    diag_cmd.add_argument("--verbose", action="store_true", help="Verbose output")
+
     # hermes personal_assistant evolve
     sub.add_parser("evolve", help="Apply memory evolution (decay & archive)")
 
@@ -328,6 +334,8 @@ def personal_assistant_command(args) -> None:
         _handle_persona(provider, args)
     elif action == "train":
         _handle_train(provider, args)
+    elif action == "diagnose":
+        _handle_diagnose(provider, args)
     else:
         print("Usage: hermes personal_assistant [list|add|remove|stats|suggest|search|evolve|update|train]")
         print("Run 'hermes personal_assistant list --help' for more options")
@@ -659,6 +667,25 @@ def _handle_persona(provider, args) -> None:
 
     data = json.loads(result)
     print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def _handle_diagnose(provider, args) -> None:
+    """Handle system health diagnostics command."""
+    from plugins.memory.personal_assistant.system_diagnostics import (
+        run_health_check,
+        format_health_report_text,
+        format_health_report_json,
+        format_health_report_markdown,
+    )
+
+    report = run_health_check(provider)
+
+    if getattr(args, "json", False):
+        print(format_health_report_json(report))
+    elif getattr(args, "markdown", False):
+        print(format_health_report_markdown(report))
+    else:
+        print(format_health_report_text(report))
 
 
 def _handle_train(provider, args) -> None:

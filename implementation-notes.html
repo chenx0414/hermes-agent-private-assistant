@@ -26,6 +26,46 @@
 <h1>Personal Assistant Memory Implementation Notes</h1>
 
 <section>
+  <h2>2026-05-20 — Phase 1: Skill + 自文档化系统</h2>
+
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>新增 system_diagnostics.py 模块提供集中式诊断</h3>
+    <p>将健康检查、环境模板生成、使用指南生成集中到一个模块，而不是分散在 MCP server 和 CLI 中。run_health_check() 返回统一的结构化报告，通过 format_health_report_text/json/markdown 三种格式输出。这样新增加检查项只需修改一处。</p>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>新增 3 个 MCP 工具：memory_system_health, memory_quick_setup, memory_guide</h3>
+    <p>遵循已有命名约定 memory_&lt;category&gt;_&lt;action&gt;。memory_system_health 返回结构化 JSON 健康报告；memory_quick_setup 生成环境变量配置模板；memory_guide 根据当前配置生成个性化中文使用指南。全部通过内存中的 provider 实例工作，无需额外依赖。</p>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>CLI diagnose 命令支持三种输出格式</h3>
+    <p>hermes personal_assistant diagnose（标准文本）、diagnose --json（JSON）、diagnose --markdown（Markdown 表格）。默认文本格式使用符号标记状态（[OK]/[WARN]/[ERR]/[OFF]），适合终端查看。</p>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>SKILL.md 新增 Session Startup Protocol 和 Configuration Guide Protocol</h3>
+    <p>让 Hermes 在会话启动时自动调用 memory_system_health 检查系统状态，并在检测到配置缺失时提供引导。增强的 Write Rules 将保存触发条件分为三类：自动保存、询问后保存、绝不保存。</p>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>mask_api_key 函数：保持短值不变</h3>
+    <p>只对长度 >9 的 key 进行掩码处理（前6后3）。短值原样返回，避免错误掩码配置值或空字符串。</p>
+  </div>
+
+  <div class="entry tradeoff">
+    <span class="tag tradeoff">Tradeoff</span>
+    <h3>健康检查不进行实时 API 连接测试</h3>
+    <p>权衡：为了避免启动延迟，不进行真实的 API 端点连接测试。仅检查配置完整性和内部状态。如果 LLM/嵌入提供者已配置但不可用（网络问题、API key 过期），状态标记为 "warning" 而非 "error"。这样用户体验更好，因为系统仍然可用（降级模式）。</p>
+  </div>
+</section>
+
+<section>
   <h2>2026-05-20 — 6 Build Items Complete + Bug Fixes + Code Review</h2>
 
   <div class="entry decision">

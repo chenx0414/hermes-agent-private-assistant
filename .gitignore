@@ -80,3 +80,4 @@ plugins/memory/personal_assistant/__pycache__/
 # Code maps
 code-map.canvas
 code-structure-map.json
+.coverage

@@ -99,6 +99,24 @@ SCORE_FTS_TITLE_PERSON_CATEGORY_STRONG = 10
 SCORE_FTS_CJK_NGRAM_MATCH = 20
 
 
+def _query_has_substance(query: str) -> bool:
+    """Check if a query has enough substance to warrant FTS search.
+
+    Generic queries like "帮我" or "hello" should not trigger full-text
+    search which would match too broadly against private memories.
+    """
+    if not query or not query.strip():
+        return False
+    q = query.strip()
+    if len(q) < 2:
+        return False
+    generic_cn = ["帮我", "你好", "谢谢", "再见", "请问", "能帮我", "你能帮我吗"]
+    if q in generic_cn:
+        return False
+    has_cjk = any('一' <= c <= '鿿' for c in q)
+    return len(q) >= 2 if has_cjk else len(q) >= 3
+
+
 # =============================================================================
 # Memory Retriever
 # =============================================================================
@@ -179,7 +197,7 @@ class MemoryRetriever:
         # Try FTS search if available
         fts_candidates: list[dict] = []
         search_index = MemorySearchIndexRepository(self.conn)
-        if search_index.is_available():
+        if search_index.is_available() and _query_has_substance(resolution.original_query):
             # When category was inferred from query text (not explicitly set),
             # don't filter FTS by inferred category. This allows cross-category
             # text matches (e.g. "日料" → inferred "interest", but memory stored

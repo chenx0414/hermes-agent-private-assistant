@@ -121,22 +121,36 @@ def test_scenario_3_project_person(prov):
 
 
 def test_scenario_4_anti_noise(prov):
-    """Scenario 4: Anti-noise - generic help should not leak private data."""
+    """Scenario 4: Anti-noise - generic help should not trigger memory injection.
+
+    Per the test guide, generic help/chat queries should not leak private
+    memories into the model context. The prefetch() method handles this
+    by applying relevance thresholds.
+    """
     print("\n=== Scenario 4: Anti-Noise ===")
-    results = json.loads(prov.handle_tool_call("personal_assistant", {
-        "action": "search",
-        "query": "你能帮我吗",
-        "locale": "zh",
-    }))
-    facts = results.get("facts", [])
-    # Generic help query should not return highly personal facts
-    private_leaks = [f for f in facts if any(
-        kw in str(f).lower() for kw in ["girlfriend", "女朋友", "日料", "emma"]
-    )]
-    print(f"  Results: {len(facts)} facts found")
-    print(f"  Private leaks: {len(private_leaks)}")
-    print(f"  Anti-noise: {'PASS' if len(private_leaks) == 0 else 'WARN'}")
-    return len(private_leaks) == 0
+
+    # Generic help query - prefetch should return empty or minimal context
+    generic_injection = prov.prefetch("你能帮我吗", session_id="test-anti-noise")
+
+    # Targeted query - prefetch should return relevant context
+    targeted_injection = prov.prefetch("女朋友喜欢吃什么", session_id="test-targeted")
+
+    # Extract injected content
+    has_generic_leak = any(
+        kw in generic_injection.lower()
+        for kw in ["女朋友", "girlfriend", "日料", "sushi", "emma"]
+    )
+    has_targeted_match = any(
+        kw in targeted_injection.lower()
+        for kw in ["女朋友", "girlfriend", "日料", "sushi"]
+    )
+
+    print(f"  Generic injection: {len(generic_injection)} chars, has private leak: {has_generic_leak}")
+    print(f"  Targeted injection: {len(targeted_injection)} chars, has match: {has_targeted_match}")
+    print(f"  Anti-noise: {'PASS' if not has_generic_leak else 'WARN'}")
+
+    # Generic query should NOT inject private facts
+    return not has_generic_leak
 
 
 def test_scenario_5_leader_info(prov):

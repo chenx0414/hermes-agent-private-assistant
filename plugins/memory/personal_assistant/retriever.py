@@ -350,6 +350,29 @@ class MemoryRetriever:
                 score += sem_boost
                 reasons = reasons + ("semantic",)
 
+            # Apply entity-based boost (Phase 3b: Mem0-inspired)
+            try:
+                from plugins.memory.personal_assistant.entity_booster import (
+                    compute_entity_boost,
+                )
+                value_json = row.get("value_json")
+                if isinstance(value_json, str):
+                    import json as _json
+                    try:
+                        value_json = _json.loads(value_json)
+                    except Exception:
+                        value_json = {}
+                entities = value_json.get("_entities", []) if isinstance(value_json, dict) else []
+                if entities:
+                    entity_boost = compute_entity_boost(
+                        resolution.original_query, entities
+                    )
+                    if entity_boost > 0:
+                        score += entity_boost * 30  # Scale to same range as FTS boost
+                        reasons = reasons + ("entity",)
+            except Exception:
+                pass  # Entity boosting is best-effort
+
             if score > 0:
                 result = self._row_to_result(row, score, reasons)
                 scored.append((score, result))

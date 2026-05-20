@@ -2165,6 +2165,8 @@ class PersonalAssistantProvider(MemoryProvider):
             return self._action_stats(args, locale)
         elif action == "evolve":
             return self._action_evolve()
+        elif action == "consolidate":
+            return self._action_consolidate(args, locale)
         elif action == "person_add":
             return self._action_person_add(args, locale)
         elif action == "person_list":
@@ -2986,6 +2988,20 @@ class PersonalAssistantProvider(MemoryProvider):
             "decayed_count": 0,
             "message": "Evolution not yet migrated to repository layer",
         })
+
+    def _action_consolidate(self, args: dict[str, Any], locale: str) -> str:
+        """Run memory consolidation to generate observations (Hindsight-inspired)."""
+        try:
+            from plugins.memory.personal_assistant.memory_consolidator import MemoryConsolidator
+            consolidator = MemoryConsolidator(self)
+            observations = consolidator.consolidate_all()
+            return json.dumps({
+                "success": True,
+                "observations_generated": len(observations),
+                "observations": [o.to_dict() for o in observations],
+            })
+        except Exception as e:
+            return json.dumps({"success": False, "error": str(e)})
 
     def _evolve_facts(self, facts: list) -> tuple:
         """Evolve facts with trust decay and archival. Returns (new_facts, evolved, archived, decayed)."""

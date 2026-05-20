@@ -593,6 +593,15 @@ class MemoryRetriever:
             score += SCORE_PERSON_OVERVIEW_MODE_SUBJECT
             reasons.append("person_overview")
 
+        # Title match (+18)
+        title = row.get("title", "").lower()
+        if query_terms:
+            for term in query_terms:
+                if term.lower() in title:
+                    score += SCORE_TITLE_MATCH
+                    reasons.append("title")
+                    break
+
         # Summary match (+20)
         if query_terms:
             for term in query_terms:
@@ -632,7 +641,7 @@ class MemoryRetriever:
                 or resolution.mode == "relationship"
             )
             if not has_structural:
-                text_reasons = {"summary", "content", "fts"}
+                text_reasons = {"summary", "content", "fts", "title"}
                 has_text_match = any(r in text_reasons for r in reasons)
                 if not has_text_match:
                     return (0.0, ())

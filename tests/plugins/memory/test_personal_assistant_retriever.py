@@ -49,11 +49,13 @@ def setup(conn):
         PersonRepository,
         MemoryCategoryRepository,
         MemoryStreamRepository,
+        MemoryVersionRepository,
     )
     app_user_repo = AppUserRepository(conn)
     person_repo = PersonRepository(conn)
     category_repo = MemoryCategoryRepository(conn)
     stream_repo = MemoryStreamRepository(conn)
+    version_repo = MemoryVersionRepository(conn)
 
     user = app_user_repo.get_or_create(username="testuser", display_name="Test User")
     primary = person_repo.create(
@@ -83,6 +85,13 @@ def setup(conn):
         summary="Likes photography",
         importance=8,
     )
+    version_repo.add(
+        stream_id=primary_photo_stream["id"],
+        operation="set",
+        value_json={"content": {"en": "Likes photography", "zh": "喜欢摄影"}},
+        summary="Likes photography",
+        confidence=0.8,
+    )
 
     # Girlfriend interest
     gf_food_stream = stream_repo.create(
@@ -95,9 +104,16 @@ def setup(conn):
         summary="Likes Japanese food",
         importance=7,
     )
+    version_repo.add(
+        stream_id=gf_food_stream["id"],
+        operation="set",
+        value_json={"content": {"en": "Likes Japanese food", "zh": "喜欢日料"}},
+        summary="Likes Japanese food",
+        confidence=0.8,
+    )
 
     # Relationship memory
-    stream_repo.create(
+    rel_stream = stream_repo.create(
         owner_user_id=user["id"],
         subject_person_id=primary["id"],
         related_person_id=girlfriend["id"],
@@ -108,9 +124,16 @@ def setup(conn):
         summary="In a romantic relationship with girlfriend",
         importance=9,
     )
+    version_repo.add(
+        stream_id=rel_stream["id"],
+        operation="set",
+        value_json={"relation_type": "romantic_partner", "status": "together"},
+        summary="In a romantic relationship with girlfriend",
+        confidence=0.9,
+    )
 
     # Primary person career
-    stream_repo.create(
+    career_stream = stream_repo.create(
         owner_user_id=user["id"],
         subject_person_id=primary["id"],
         category_id=career_cat["id"],
@@ -119,6 +142,13 @@ def setup(conn):
         value_json={"direction": "backend"},
         summary="Wants to be a backend engineer",
         importance=6,
+    )
+    version_repo.add(
+        stream_id=career_stream["id"],
+        operation="set",
+        value_json={"direction": "backend"},
+        summary="Wants to be a backend engineer",
+        confidence=0.7,
     )
 
     return {

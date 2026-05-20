@@ -1,0 +1,11 @@
+[run]
+omit =
+    plugins/memory/personal_assistant/dashboard_server.py
+    tests/*
+
+[report]
+exclude_lines =
+    pragma: no cover
+    if __name__ == .__main__.:
+    def main\(\)
+    def _run_stdio_server

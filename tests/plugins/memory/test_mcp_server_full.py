@@ -85,6 +85,8 @@ class TestMCPToolRegistration:
     SYSTEM_TOOLS = [
         "memory_system_status", "memory_help", "memory_embedding_status",
         "memory_llm_status", "memory_fts_status", "memory_opportunity_status",
+        "memory_system_health", "memory_quick_setup", "memory_guide",
+        "memory_persona_guide",
     ]
 
     ALL_EXPECTED_TOOLS = (
@@ -99,8 +101,8 @@ class TestMCPToolRegistration:
             assert tool_name in registered_names, f"Missing tool: {tool_name}"
 
     def test_tool_count_is_complete(self, mcp_module):
-        """TOOLS should contain at least 49 tools."""
-        assert len(mcp_module.TOOLS) >= 49, f"Expected >= 49 tools, got {len(mcp_module.TOOLS)}"
+        """TOOLS should contain at least 52 tools."""
+        assert len(mcp_module.TOOLS) >= 52, f"Expected >= 52 tools, got {len(mcp_module.TOOLS)}"
 
     def test_all_tools_have_handler(self, mcp_module):
         """Every tool in TOOLS must have a matching handler."""

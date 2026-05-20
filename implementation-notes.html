@@ -15,36 +15,105 @@
     .tag.deviation { background: #fef3c7; color: #92400e; }
     .tag.tradeoff { background: #ede9fe; color: #6b21a8; }
     .tag.question { background: #fee2e2; color: #991b1b; }
+    table { border-collapse: collapse; width: 100%; margin: 0.5em 0; }
+    th, td { border: 1px solid #e5e5e5; padding: 0.4em 0.6em; text-align: left; font-size: 0.9em; }
+    th { background: #f8fafc; }
+    pre { background: #1e293b; color: #e2e8f0; padding: 0.8em; border-radius: 4px; font-size: 0.85em; overflow-x: auto; }
+    code { background: #f1f5f9; padding: 0.1em 0.3em; border-radius: 3px; font-size: 0.9em; }
   </style>
 </head>
 <body>
 <h1>Personal Assistant Memory Implementation Notes</h1>
 
 <section>
-  <h2>2026-05-19/20 - Complete Build Route: 18/22 Items Delivered</h2>
+  <h2>2026-05-20 — 6 Build Items Complete + Bug Fixes + Code Review</h2>
 
   <div class="entry decision">
     <span class="tag decision">Final Status</span>
-    <h3>1439 tests pass, 0 skipped | 26 commits | 80% coverage (83% excl. entry points)</h3>
-    <p>Core module coverage: llm_client 95%, personas 100%, learning 94%, llm_extractor 93%, injection 90%, hybrid_retriever 84%. 43 files changed (+4956/-451 lines).</p>
+    <h3>1696 tests pass, 0 skipped, 0 failed | 8 commits | 82% coverage (core logic 90-100%)</h3>
+    <p>All 6 build items implemented with specs. Real model smoke test: 29/29 passed. Code review: 5 bugs found and fixed.</p>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>Item 1: MCP Tool Naming — memory_&lt;category&gt;_&lt;action&gt;</h3>
+    <p>Chose hierarchical naming (memory_person_add, memory_opportunity_scan) over flat naming (memory_add_person). This prevents name collisions across 49 tools and helps Hermes understand tool purpose by category. Each tool maps 1:1 to a provider action.</p>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>Items 2-3: Status Methods on Provider vs Separate Module</h3>
+    <p>Added get_embedding_status(), get_llm_status(), get_opportunity_status(), get_fts_status() as methods on PersonalAssistantProvider rather than separate modules. Provider holds all internal state (_embedding_provider, _llm_client, _semantic_index), avoiding fragile getattr chains. API keys masked as "***" in output.</p>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>Item 4: Trigger Documentation as Structured JSON</h3>
+    <p>Trigger conditions returned as structured data (automatic_triggers, manual_triggers, scoring, throttling) in get_opportunity_status(). This lets Hermes answer "when does opportunity discovery fire?" without parsing natural language. Scan history derived from most recent opportunity created_at (no new audit table).</p>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>Item 5: 1-gram + LIKE Fallback (No jieba Dependency)</h3>
+    <p>CJK n-grams expanded from bigram-only to 1-gram through 4-gram, plus original sequences up to 8 chars. Added _search_like_fallback() using SQL LIKE on summary and title when FTS5 returns no results. Chose over jieba to avoid external dependency.</p>
   </div>
 
   <div class="entry deviation">
-    <span class="tag deviation">Gap: Coverage 80% vs 95% target</span>
-    <h3>~1475 uncovered statements in integration-tested modules</h3>
-    <p>cli.py (756 stmts, 59%): CLI handlers integration-tested via hermes CLI commands. provider.py (~4000 stmts): Orchestration logic tested via integration tests. train_actions.py (332 stmts, 72%): Full pipeline tested via train scan integration tests. server entry points (dashboard_server, mcp_server, ~150 stmts, 0%): stdio/HTTP servers not unit-testable.</p>
+    <span class="tag deviation">Spec Deviation: Reduced Stop Words</span>
+    <h3>Original spec: 10 Chinese stop words including 我/我的/什么/关系. Implemented: 7 minimal stop words (吗/呢/的/了/吧/啊/呀).</h3>
+    <p>Reason: Words like 我 and 关系 carry semantic meaning for memory search. Removing them from stop list improves recall for Chinese queries.</p>
   </div>
 
-  <div class="entry deviation">
-    <span class="tag deviation">Item 15: Target commit not found</span>
-    <h3>Commit hash 2381e7c90011c75e2316b8dc78835f649321c54c not in this branch</h3>
-    <p>All commits ON this branch (4040be5 through 3611930) have been reviewed. The target hash may be from a different branch or pre-rebase history.</p>
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>Item 6: Static Persona Guide vs Dynamic Generation</h3>
+    <p>memory_persona_guide returns static structured JSON with persona descriptions, switching instructions, and common scenarios. Content changes infrequently; static data is instantly available without DB queries. Includes concrete command examples for each scenario.</p>
+  </div>
+
+  <div class="entry tradeoff">
+    <span class="tag tradeoff">Bug Found & Fixed: JSON-Escaped Chinese Text</span>
+    <h3>CRITICAL: json.dumps() escapes Chinese as \uXXXX, breaking text matching in _score_result</h3>
+    <p>The _score_result method searched for query terms in raw value_json string, but json.dumps() serializes "日料" as "日料". Chinese queries always returned 0 results. Fixed by parsing value_json with json.loads() before text search, extracting decoded content values. Commits: 7a0e007b4, f513c7c8a.</p>
+  </div>
+
+  <div class="entry tradeoff">
+    <span class="tag tradeoff">Bug Found & Fixed: Inferred Category Filter Collision</span>
+    <h3>HIGH: Query "日料" infers category "interest", but memory stored as "preference"</h3>
+    <p>FTS search filtered by inferred category, excluding the matching memory. Fixed by adding category_is_explicit flag to MemoryQueryResolution — inferred categories skip FTS category filter, allowing cross-category text matches. Commits: 7a0e007b4, f513c7c8a.</p>
+  </div>
+
+  <div class="entry tradeoff">
+    <span class="tag tradeoff">Bug Found & Fixed: Title Match Never Worked</span>
+    <h3>MEDIUM: SCORE_TITLE_MATCH constant (+25) defined but never used in _score_result</h3>
+    <p>Added title matching to scoring and included "title" in text_reasons set for the text-match filter gate. Also fixed pre-existing bug where opportunity_action_* public methods were nested inside _profile_from_db due to indentation error. Commit: f513c7c8a.</p>
   </div>
 
   <div class="entry question">
-    <span class="tag question">Remaining Work</span>
-    <h3>To reach strict delivery-grade: ~1074 more statements need coverage</h3>
-    <p>This requires: (a) deep mocking of provider internals for unit testing, (b) refactoring CLI handlers to extract testable logic, (c) server entry point integration tests with actual HTTP/stdio clients. Estimated effort: 2-3 more sessions.</p>
+    <span class="tag question">Open Questions</span>
+    <h3>Remaining concerns for future work</h3>
+    <ul>
+      <li><strong>Runtime LLM reconfiguration</strong>: LLM and embedding providers are set at initialize() and cannot change without process restart. Should we add runtime switching?</li>
+      <li><strong>One-stream-per-person-per-category design</strong>: Adding multiple distinct facts in the same category creates versions in the same stream rather than separate streams. Users may expect independent fact records.</li>
+      <li><strong>Coverage gap to 95%</strong>: ~1300 more statements need coverage. Main gaps: cli.py (print/format code), mcp_server.py (stdio loop untestable), dashboard_server.py (HTTP server untestable), provider.py (error paths and legacy code).</li>
+      <li><strong>Persona recommendation engine</strong>: Future enhancement to recommend personas based on user behavior patterns or conversation context.</li>
+      <li><strong>jieba integration</strong>: Would provide better Chinese word segmentation than character n-grams, at cost of external dependency.</li>
+    </ul>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Commit History</span>
+    <h3>8 commits on feat/personal-assistant-memory-optimization</h3>
+    <table>
+      <tr><th>Commit</th><th>Description</th></tr>
+      <tr><td>55137545a</td><td>feat: expose all 49 MCP tools for complete memory control</td></tr>
+      <tr><td>1e3ec74f8</td><td>feat: add embedding and LLM status diagnostics</td></tr>
+      <tr><td>579458275</td><td>feat: add opportunity discovery trigger transparency</td></tr>
+      <tr><td>0d1f7157e</td><td>feat: improve FTS5 Chinese search with LIKE fallback</td></tr>
+      <tr><td>463efce37</td><td>feat: add persona usage guide for improved UX</td></tr>
+      <tr><td>6b23130af</td><td>fix: code review — remove dead code, fix encapsulation</td></tr>
+      <tr><td>7a0e007b4</td><td>fix: Chinese search scoring bugs found in real model testing</td></tr>
+      <tr><td>f513c7c8a</td><td>fix: all failing tests, restore public methods, add coverage tests</td></tr>
+    </table>
   </div>
 </section>
 </body>

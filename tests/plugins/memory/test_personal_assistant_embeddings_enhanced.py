@@ -281,3 +281,94 @@ class TestEmbeddingProviderIntegration:
             assert len(results) == 1
             assert results[0].provider == "openai_compatible"
             assert results[0].dim > 0
+
+
+class TestMinimaxProviderDeep:
+    """Deeper Minimax provider coverage."""
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_no_api_key_returns_empty(self):
+        from plugins.memory.personal_assistant.embeddings import MinimaxEmbeddingProvider
+        p = MinimaxEmbeddingProvider(api_key="", base_url="https://api.minimaxi.com/anthropic")
+        assert p.is_available() is False
+        assert p.embed_texts(["hello"]) == []
+
+    @patch.dict(os.environ, {"MINIMAX_API_KEY": "sk-cp-test"}, clear=True)
+    def test_default_timeout(self):
+        from plugins.memory.personal_assistant.embeddings import MinimaxEmbeddingProvider
+        p = MinimaxEmbeddingProvider(api_key="sk-cp-test", base_url="https://api.minimaxi.com/anthropic")
+        assert p.timeout_seconds == 5.0
+
+    @patch.dict(os.environ, {"MINIMAX_API_KEY": "sk-cp-test"}, clear=True)
+    def test_custom_timeout(self):
+        from plugins.memory.personal_assistant.embeddings import MinimaxEmbeddingProvider
+        p = MinimaxEmbeddingProvider(api_key="sk-cp-test", base_url="https://api.minimaxi.com/anthropic", timeout_seconds=10.0)
+        assert p.timeout_seconds == 10.0
+
+    @patch.dict(os.environ, {"MINIMAX_API_KEY": "sk-cp-test"}, clear=True)
+    def test_embed_texts_with_custom_timeout(self):
+        from plugins.memory.personal_assistant.embeddings import MinimaxEmbeddingProvider
+        p = MinimaxEmbeddingProvider(api_key="sk-cp-test", base_url="https://api.minimaxi.com/anthropic")
+        with patch.object(p, "_make_request", return_value=[]):
+            results = p.embed_texts(["hello"], timeout_seconds=2.0)
+            assert results == []
+
+
+class TestDeepSeekProviderDeep:
+    """Deeper DeepSeek provider coverage."""
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_no_api_key_returns_empty(self):
+        from plugins.memory.personal_assistant.embeddings import DeepSeekEmbeddingProvider
+        p = DeepSeekEmbeddingProvider(api_key="", base_url="https://api.deepseek.com/anthropic")
+        assert p.is_available() is False
+        assert p.embed_texts(["hello"]) == []
+
+    @patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-fc-test"}, clear=True)
+    def test_default_timeout(self):
+        from plugins.memory.personal_assistant.embeddings import DeepSeekEmbeddingProvider
+        p = DeepSeekEmbeddingProvider(api_key="sk-fc-test", base_url="https://api.deepseek.com/anthropic")
+        assert p.timeout_seconds == 5.0
+
+    @patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-fc-test"}, clear=True)
+    def test_model_name(self):
+        from plugins.memory.personal_assistant.embeddings import DeepSeekEmbeddingProvider
+        p = DeepSeekEmbeddingProvider(api_key="sk-fc-test", base_url="https://api.deepseek.com/anthropic")
+        assert p.model == "deepseek-v4-flash"
+
+
+class TestBuildEmbeddingProviderEdgeCases:
+    """Edge cases for build_embedding_provider."""
+
+    @patch.dict(os.environ, {"MINIMAX_API_KEY": "sk-cp-test"}, clear=True)
+    def test_explicit_minimax(self):
+        from plugins.memory.personal_assistant.embeddings import EmbeddingConfig, build_embedding_provider, MinimaxEmbeddingProvider
+        config = EmbeddingConfig(enabled=True, provider="minimax")
+        p = build_embedding_provider(config)
+        assert isinstance(p, MinimaxEmbeddingProvider)
+        assert p.is_available()
+
+    @patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-fc-test"}, clear=True)
+    def test_explicit_deepseek(self):
+        from plugins.memory.personal_assistant.embeddings import EmbeddingConfig, build_embedding_provider, DeepSeekEmbeddingProvider
+        config = EmbeddingConfig(enabled=True, provider="deepseek")
+        p = build_embedding_provider(config)
+        assert isinstance(p, DeepSeekEmbeddingProvider)
+        assert p.is_available()
+
+    def test_unknown_provider_defaults_to_disabled(self):
+        from plugins.memory.personal_assistant.embeddings import EmbeddingConfig, build_embedding_provider, DisabledEmbeddingProvider
+        config = EmbeddingConfig(enabled=True, provider="unknown_xyz_provider")
+        p = build_embedding_provider(config)
+        assert isinstance(p, DisabledEmbeddingProvider)
+
+    def test_openai_compatible_with_custom_config(self):
+        from plugins.memory.personal_assistant.embeddings import EmbeddingConfig, build_embedding_provider, OpenAICompatibleEmbeddingProvider
+        config = EmbeddingConfig(
+            enabled=True, provider="openai_compatible",
+            base_url="https://custom.api.com", api_key_env="CUSTOM_KEY",
+            model="custom-model", dim=768,
+        )
+        with patch.dict(os.environ, {"CUSTOM_KEY": "sk-test"}, clear=True):
+            p = build_embedding_provider(config)
+            assert isinstance(p, OpenAICompatibleEmbeddingProvider)

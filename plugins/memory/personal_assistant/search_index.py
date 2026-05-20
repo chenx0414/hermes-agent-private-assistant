@@ -103,13 +103,16 @@ def extract_tags_text(value_json: dict) -> str:
     return ""
 
 
-def build_cjk_ngrams(text: str, *, min_n: int = 2, max_n: int = 4) -> str:
-    """Generate CJK n-grams (bigrams, trigrams, 4-grams) for short-term search.
+def build_cjk_ngrams(text: str, *, min_n: int = 1, max_n: int = 4) -> str:
+    """Generate CJK n-grams for short-term search.
 
     Per spec section 8.1:
     - Extracts continuous CJK character sequences
     - Generates n-grams of length min_n to max_n
+    - Also includes original sequences (up to 8 chars) for exact matching
     - Used to ensure short Chinese terms like '日料' are searchable
+
+    Improvement per Item 5: include 1-grams and original sequences.
     """
     # Find all CJK character sequences (1 or more consecutive CJK chars)
     cjk_seqs = re.findall(r"[一-鿿]+", text)
@@ -117,6 +120,10 @@ def build_cjk_ngrams(text: str, *, min_n: int = 2, max_n: int = 4) -> str:
     ngrams: list[str] = []
     for seq in cjk_seqs:
         seq_len = len(seq)
+        # Include the original sequence as a whole token (up to 8 chars)
+        if seq_len <= 8:
+            ngrams.append(seq)
+        # Generate n-grams from 1 to max_n
         for n in range(min_n, min(max_n + 1, seq_len + 1)):
             for i in range(seq_len - n + 1):
                 ngrams.append(seq[i : i + n])
@@ -133,19 +140,16 @@ def build_fts_query(query: str) -> str | None:
     - Prefix matching for English tokens
     - CJK n-gram expansion for short-term Chinese matching
 
-    Per spec section 8.2:
-    - Generate CJK n-grams for Chinese tokens
-    - Filter common stop words before n-gram generation
-    - Return None if no valid tokens
+    Improvement per Item 5:
+    - Reduced stop words for better Chinese matching
+    - Original CJK tokens preserved alongside n-grams
+    - More CJK Unicode ranges covered
     """
     if not query or not query.strip():
         return None
 
-    # Stop words to filter before n-gram generation (spec section 8.2)
-    stop_words: set[str] = {
-        "我", "我的", "什么", "是谁", "喜欢什么", "怎么样",
-        "关系", "吗", "呢", "的", "了",
-    }
+    # Minimal stop words - only filter truly uninformative particles
+    stop_words: set[str] = {"吗", "呢", "的", "了", "吧", "啊", "呀"}
 
     # Characters to strip (FTS operators and punctuation)
     strip_chars = re.compile(r'["\'():\*\^]|NEAR|AND|OR|NOT|NOT', re.IGNORECASE)
@@ -164,7 +168,7 @@ def build_fts_query(query: str) -> str | None:
         if not is_valid:
             continue
 
-        # Filter stop words for CJK tokens
+        # Filter minimal stop words
         if token in stop_words:
             continue
 
@@ -172,18 +176,19 @@ def build_fts_query(query: str) -> str | None:
         if token.isascii():
             valid_tokens.append(f'"{token}"*')
         else:
-            # Chinese token: generate n-grams for short-term matching
-            # Generate bigrams, trigrams and 4-grams for CJK sequences
-            cjk_ngrams = build_cjk_ngrams(token, min_n=2, max_n=4)
+            # Chinese token: preserver original for exact match + generate n-grams
+            cjk_ngrams = build_cjk_ngrams(token, min_n=1, max_n=4)
             if cjk_ngrams:
                 gram_list = cjk_ngrams.split()
-                # Longer n-grams (3-4 char) are more specific and placed earlier
-                # to get higher bm25 weight; 2-grams are fallback
-                gram_list.sort(key=len, reverse=True)
+                # Sort: longer grams first (more specific), then shorter
+                gram_list.sort(key=lambda g: (len(g), g), reverse=True)
+                # Add original token first for exact match
+                seen = set()
                 for gram in gram_list:
-                    valid_tokens.append(f'"{gram}"')
+                    if gram not in seen:
+                        seen.add(gram)
+                        valid_tokens.append(f'"{gram}"')
             else:
-                # Fallback: use original token
                 valid_tokens.append(f'"{token}"')
 
     if not valid_tokens:

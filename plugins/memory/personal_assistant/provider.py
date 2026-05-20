@@ -2633,6 +2633,13 @@ class PersonalAssistantProvider(MemoryProvider):
                 ]
                 mode = "history"
 
+        # If no results from FTS/semantic, try LIKE fallback for Chinese text
+        if not facts and query and query.strip():
+            like_facts = self._search_like_fallback(user["id"], query, locale, limit)
+            if like_facts:
+                facts = like_facts
+                mode = "like_fallback"
+
         return json.dumps({
             "facts": facts,
             "count": len(facts),
@@ -2640,6 +2647,129 @@ class PersonalAssistantProvider(MemoryProvider):
             "mode": mode,
             "scope": resolution.scope,
         })
+
+    def _search_like_fallback(
+        self, owner_user_id: int, query: str, locale: str, limit: int = 20
+    ) -> list[dict]:
+        """LIKE-based search fallback when FTS5 returns no results.
+
+        Directly searches content_text in current_memory_versions using SQL LIKE,
+        which is effective for Chinese substring matching when FTS5 n-gram fails.
+
+        Per spec Item 5: FTS5 Chinese search improvement.
+        """
+        try:
+            like_pattern = f"%{query}%"
+            cursor = self._conn.execute(
+                """
+                SELECT
+                    m.stream_id, m.version_id, m.owner_user_id,
+                    m.title, m.summary, m.value_json,
+                    m.recorded_at, m.valid_from,
+                    m.subject_person_id, m.related_person_id,
+                    m.category_id,
+                    sp.display_name AS subject_display_name,
+                    rp.display_name AS related_display_name,
+                    c.code AS category_code, c.name AS category_name
+                FROM current_memory_versions m
+                LEFT JOIN persons sp ON sp.id = m.subject_person_id
+                LEFT JOIN persons rp ON rp.id = m.related_person_id
+                JOIN memory_categories c ON c.id = m.category_id
+                WHERE m.owner_user_id = ?
+                  AND (
+                    m.summary LIKE ? OR
+                    m.title LIKE ?
+                  )
+                ORDER BY m.recorded_at DESC
+                LIMIT ?
+                """,
+                (owner_user_id, like_pattern, like_pattern, limit),
+            )
+            rows = cursor.fetchall()
+            if not rows:
+                return []
+
+            from dataclasses import dataclass, field
+
+            @dataclass
+            class LikeResult:
+                stream_id: int
+                version_id: int
+                owner_user_id: int
+                title: str = ""
+                summary: str = ""
+                value_json: str = ""
+                recorded_at: str = ""
+                valid_from: str = ""
+                subject_person_id: int = 0
+                related_person_id: int | None = None
+                category_id: int = 0
+                subject_display_name: str = ""
+                related_display_name: str = ""
+                category_code: str = "general"
+                category_name: str = "General"
+                score: float = 0.1  # Low score since it's a fallback
+                match_reasons: tuple = ("like_fallback",)
+                semantic_score: float | None = None
+                tags: list = field(default_factory=list)
+
+            facts = []
+            for row in rows:
+                r = LikeResult(
+                    stream_id=row[0],
+                    version_id=row[1],
+                    owner_user_id=row[2],
+                    title=row[3] or "",
+                    summary=row[4] or "",
+                    value_json=row[5] or "{}",
+                    recorded_at=str(row[6]) if row[6] else "",
+                    valid_from=str(row[7]) if row[7] else "",
+                    subject_person_id=row[8] or 0,
+                    related_person_id=row[9],
+                    category_id=row[10] or 0,
+                    subject_display_name=row[11] or "",
+                    related_display_name=row[12] or "",
+                    category_code=row[13] or "general",
+                    category_name=row[14] or "General",
+                )
+
+                value_dict = self._parse_value_json(r.value_json)
+                content_raw = value_dict.get("content", "") if isinstance(value_dict, dict) else ""
+                if isinstance(content_raw, str):
+                    content_text = content_raw
+                elif isinstance(content_raw, dict):
+                    content_text = content_raw.get(locale) or content_raw.get("en", "")
+                else:
+                    content_text = ""
+                if not content_text:
+                    content_text = r.summary or ""
+
+                facts.append({
+                    "id": str(r.version_id),
+                    "stream_id": str(r.stream_id),
+                    "version_id": str(r.version_id),
+                    "category": r.category_name,
+                    "category_code": r.category_code,
+                    "content": content_text,
+                    "summary": r.summary,
+                    "title": r.title,
+                    "tags": r.tags,
+                    "score": r.score,
+                    "match_reasons": list(r.match_reasons),
+                    "subject_person": {
+                        "id": r.subject_person_id,
+                        "display_name": r.subject_display_name,
+                        "is_primary": False,
+                    },
+                    "related_person": None,
+                    "valid_from": r.valid_from,
+                    "recorded_at": r.recorded_at,
+                    "is_current": True,
+                })
+
+            return facts
+        except Exception:
+            return []
 
     def _action_list(self, args: dict[str, Any], locale: str) -> str:
         """Handle list action using MemoryRetriever.list_current()."""

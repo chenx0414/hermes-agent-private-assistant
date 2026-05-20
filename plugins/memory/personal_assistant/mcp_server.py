@@ -632,6 +632,56 @@ def _handle_opportunity_status(args: dict) -> str:
         return json.dumps({"success": False, "error": str(e)})
 
 
+def _handle_fts_status(args: dict) -> str:
+    """FTS5 search index status tool."""
+    prov = _get_provider()
+    try:
+        from plugins.memory.personal_assistant.search_index import build_fts_query, build_cjk_ngrams
+
+        search_index = getattr(prov, "_search_index", None)
+        fts_available = search_index.is_available() if search_index and hasattr(search_index, "is_available") else False
+
+        # Get stats from FTS table
+        doc_count = 0
+        try:
+            if fts_available:
+                cursor = prov._conn.execute("SELECT COUNT(*) FROM memory_search_fts")
+                doc_count = cursor.fetchone()[0]
+        except Exception:
+            pass
+
+        # Test query
+        test_query = "测试"
+        test_fts = build_fts_query(test_query)
+        test_ngrams = build_cjk_ngrams(test_query, min_n=1, max_n=4)
+
+        status = {
+            "success": True,
+            "fts5_available": fts_available,
+            "indexed_documents": doc_count,
+            "tokenizer": "unicode61 + CJK n-gram (1-4 char)",
+            "cjk_ngram_config": {
+                "min_n": 1,
+                "max_n": 4,
+                "description": "单字到四字 n-gram，支持短词匹配",
+            },
+            "fallback_enabled": True,
+            "fallback_type": "SQL LIKE on summary and title",
+            "test_query": {
+                "input": test_query,
+                "fts_query": test_fts,
+                "cjk_ngrams": test_ngrams,
+            },
+            "how_to_improve": (
+                "如需更好的中文分词效果，可安装 jieba: pip install jieba\n"
+                "当前使用 CJK n-gram (1-4 字) + LIKE 回退，满足大多数中文搜索需求。"
+            ),
+        }
+        return json.dumps(status, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return json.dumps({"success": False, "error": str(e)})
+
+
 def _handle_help(args: dict) -> str:
     """Return categorized help for all available MCP tools."""
     help_data = {
@@ -1285,6 +1335,14 @@ TOOLS = [
         },
     },
     {
+        "name": "memory_fts_status",
+        "description": "查询FTS5全文搜索索引状态：是否可用、已索引文档数、分词策略、回退机制、中文搜索测试示例。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+        },
+    },
+    {
         "name": "memory_help",
         "description": "显示所有可用命令的分类帮助信息和使用指南。",
         "inputSchema": {
@@ -1353,6 +1411,7 @@ HANDLERS = {
     "memory_system_status": _handle_system_status,
     "memory_embedding_status": _handle_embedding_status,
     "memory_llm_status": _handle_llm_status,
+    "memory_fts_status": _handle_fts_status,
     "memory_help": _handle_help,
 }
 

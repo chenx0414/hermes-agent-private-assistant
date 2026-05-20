@@ -82,7 +82,8 @@ class TestMCPToolRegistration:
     ]
 
     SYSTEM_TOOLS = [
-        "memory_system_status", "memory_help",
+        "memory_system_status", "memory_help", "memory_embedding_status",
+        "memory_llm_status", "memory_fts_status", "memory_opportunity_status",
     ]
 
     ALL_EXPECTED_TOOLS = (
@@ -97,8 +98,8 @@ class TestMCPToolRegistration:
             assert tool_name in registered_names, f"Missing tool: {tool_name}"
 
     def test_tool_count_is_complete(self, mcp_module):
-        """TOOLS should contain at least 37 tools."""
-        assert len(mcp_module.TOOLS) >= 37, f"Expected >= 37 tools, got {len(mcp_module.TOOLS)}"
+        """TOOLS should contain at least 48 tools."""
+        assert len(mcp_module.TOOLS) >= 48, f"Expected >= 48 tools, got {len(mcp_module.TOOLS)}"
 
     def test_all_tools_have_handler(self, mcp_module):
         """Every tool in TOOLS must have a matching handler."""
@@ -652,3 +653,63 @@ class TestOpportunityStatus:
         assert "system_enabled" in status
         assert "trigger_conditions" in status
         assert "active_opportunity_count" in status
+
+
+# ============================================================================
+# FTS Status Tests (Item 5)
+# ============================================================================
+
+
+class TestFTSStatus:
+    """Verify FTS5 search index status reporting."""
+
+    def test_fts_status_tool_registered(self, mcp_module):
+        """memory_fts_status should be in TOOLS."""
+        names = {t["name"] for t in mcp_module.TOOLS}
+        assert "memory_fts_status" in names
+
+    def test_fts_status_has_handler(self, mcp_module):
+        """memory_fts_status should have handler."""
+        assert "memory_fts_status" in mcp_module.HANDLERS
+
+    def test_fts_status_returns_success(self, mcp_module, provider):
+        """Should return successful status dict."""
+        result = mcp_module._handle_fts_status({})
+        data = json.loads(result)
+        assert data.get("success") is True
+
+    def test_fts_status_includes_availability(self, mcp_module, provider):
+        """Should report FTS5 availability."""
+        result = mcp_module._handle_fts_status({})
+        data = json.loads(result)
+        assert "fts5_available" in data
+
+    def test_fts_status_includes_indexed_count(self, mcp_module, provider):
+        """Should report indexed document count."""
+        result = mcp_module._handle_fts_status({})
+        data = json.loads(result)
+        assert "indexed_documents" in data
+
+    def test_fts_status_includes_cjk_config(self, mcp_module, provider):
+        """Should include CJK n-gram config."""
+        result = mcp_module._handle_fts_status({})
+        data = json.loads(result)
+        assert "cjk_ngram_config" in data
+
+    def test_fts_status_includes_fallback_info(self, mcp_module, provider):
+        """Should report fallback mechanism."""
+        result = mcp_module._handle_fts_status({})
+        data = json.loads(result)
+        assert "fallback_enabled" in data
+
+    def test_fts_status_includes_test_query(self, mcp_module, provider):
+        """Should include test query demo."""
+        result = mcp_module._handle_fts_status({})
+        data = json.loads(result)
+        assert "test_query" in data
+
+    def test_fts_status_includes_how_to_improve(self, mcp_module, provider):
+        """Should include improvement suggestions."""
+        result = mcp_module._handle_fts_status({})
+        data = json.loads(result)
+        assert "how_to_improve" in data

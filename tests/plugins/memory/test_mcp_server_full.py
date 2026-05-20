@@ -437,3 +437,135 @@ class TestMCPParameterMapping:
         data = json.loads(result)
         # Should handle non-existent opportunity gracefully
         assert isinstance(data, dict)
+
+
+# ============================================================================
+# Embedding Status Tests (Item 2)
+# ============================================================================
+
+
+class TestEmbeddingStatus:
+    """Verify embedding status reporting."""
+
+    def test_embedding_status_tool_registered(self, mcp_module):
+        """memory_embedding_status should be in TOOLS."""
+        names = {t["name"] for t in mcp_module.TOOLS}
+        assert "memory_embedding_status" in names
+
+    def test_embedding_status_has_handler(self, mcp_module):
+        """memory_embedding_status should have handler."""
+        assert "memory_embedding_status" in mcp_module.HANDLERS
+
+    def test_embedding_status_returns_success(self, mcp_module, provider):
+        """Should return successful status dict."""
+        result = mcp_module._handle_embedding_status({})
+        data = json.loads(result)
+        assert data.get("success") is True
+
+    def test_embedding_status_includes_enabled_flag(self, mcp_module, provider):
+        """Should include enabled boolean."""
+        result = mcp_module._handle_embedding_status({})
+        data = json.loads(result)
+        assert "enabled" in data
+
+    def test_embedding_status_includes_provider_name(self, mcp_module, provider):
+        """Should include provider_name."""
+        result = mcp_module._handle_embedding_status({})
+        data = json.loads(result)
+        assert "provider_name" in data
+
+    def test_embedding_status_includes_environment(self, mcp_module, provider):
+        """Should include environment variable status."""
+        result = mcp_module._handle_embedding_status({})
+        data = json.loads(result)
+        assert "environment" in data
+        env = data["environment"]
+        assert "HERMES_EMBEDDING_ENABLED" in env or "enabled" in data
+
+    def test_embedding_status_includes_how_to_enable(self, mcp_module, provider):
+        """Should include instructions on how to enable."""
+        result = mcp_module._handle_embedding_status({})
+        data = json.loads(result)
+        assert "how_to_enable" in data
+        assert len(data["how_to_enable"]) > 0
+
+    def test_embedding_status_includes_summary(self, mcp_module, provider):
+        """Should include human-readable summary."""
+        result = mcp_module._handle_embedding_status({})
+        data = json.loads(result)
+        assert "summary" in data
+
+    def test_provider_get_embedding_status(self, provider):
+        """Provider should have get_embedding_status method."""
+        status = provider.get_embedding_status()
+        assert isinstance(status, dict)
+        assert "enabled" in status
+        assert "provider_name" in status
+        assert "provider_available" in status
+        assert "how_to_enable" in status
+
+
+# ============================================================================
+# LLM Status Tests (Item 3)
+# ============================================================================
+
+
+class TestLLMStatus:
+    """Verify LLM status reporting."""
+
+    def test_llm_status_tool_registered(self, mcp_module):
+        """memory_llm_status should be in TOOLS."""
+        names = {t["name"] for t in mcp_module.TOOLS}
+        assert "memory_llm_status" in names
+
+    def test_llm_status_has_handler(self, mcp_module):
+        """memory_llm_status should have handler."""
+        assert "memory_llm_status" in mcp_module.HANDLERS
+
+    def test_llm_status_returns_success(self, mcp_module, provider):
+        """Should return successful status dict."""
+        result = mcp_module._handle_llm_status({})
+        data = json.loads(result)
+        assert data.get("success") is True
+
+    def test_llm_status_includes_enabled_flag(self, mcp_module, provider):
+        """Should include enabled boolean."""
+        result = mcp_module._handle_llm_status({})
+        data = json.loads(result)
+        assert "enabled" in data
+
+    def test_llm_status_includes_provider(self, mcp_module, provider):
+        """Should include provider name."""
+        result = mcp_module._handle_llm_status({})
+        data = json.loads(result)
+        assert "provider" in data
+
+    def test_llm_status_includes_environment(self, mcp_module, provider):
+        """Should include environment variable status."""
+        result = mcp_module._handle_llm_status({})
+        data = json.loads(result)
+        assert "environment" in data
+        env = data["environment"]
+        assert "LLM_PROVIDER" in env
+
+    def test_llm_status_includes_how_to_enable(self, mcp_module, provider):
+        """Should include instructions on how to enable."""
+        result = mcp_module._handle_llm_status({})
+        data = json.loads(result)
+        assert "how_to_enable" in data
+        assert len(data["how_to_enable"]) > 0
+
+    def test_llm_status_includes_summary(self, mcp_module, provider):
+        """Should include human-readable summary."""
+        result = mcp_module._handle_llm_status({})
+        data = json.loads(result)
+        assert "summary" in data
+
+    def test_provider_get_llm_status(self, provider):
+        """Provider should have get_llm_status method."""
+        status = provider.get_llm_status()
+        assert isinstance(status, dict)
+        assert "enabled" in status
+        assert "provider" in status
+        assert "client_available" in status
+        assert "how_to_enable" in status

@@ -4454,6 +4454,185 @@ class PersonalAssistantProvider(MemoryProvider):
             return False
         return self._persona_repo.get_persona(persona_key) is not None
 
+    # =========================================================================
+    # System Diagnostics (Items 2 & 3)
+    # =========================================================================
+
+    def get_embedding_status(self) -> dict:
+        """Get comprehensive embedding/vector search status.
+
+        Returns a clear, structured report on whether vector search is enabled,
+        which provider is active, and how to enable/configure it.
+
+        Per spec: docx/spec/02_嵌入向量状态诊断_spec.md
+        """
+        import os
+
+        status = {
+            "success": True,
+            "enabled": False,
+            "provider_name": "disabled",
+            "provider_available": False,
+            "model": "",
+            "dimension": None,
+            "semantic_index_exists": False,
+            "semantic_index_count": 0,
+            "min_similarity": 0.35,
+            "sync_on_write": False,
+            "environment": {},
+            "how_to_enable": "",
+            "how_to_configure": "",
+        }
+
+        # Check environment variables
+        env_enabled = os.environ.get("HERMES_EMBEDDING_ENABLED", "true").lower()
+        env_provider = os.environ.get("HERMES_EMBEDDING_PROVIDER", "fake")
+        env_model = os.environ.get("HERMES_EMBEDDING_MODEL", "")
+        env_base_url = os.environ.get("HERMES_EMBEDDING_BASE_URL", "")
+        env_api_key_env = os.environ.get("HERMES_EMBEDDING_API_KEY_ENV", "")
+
+        status["environment"] = {
+            "HERMES_EMBEDDING_ENABLED": env_enabled,
+            "HERMES_EMBEDDING_PROVIDER": env_provider,
+            "HERMES_EMBEDDING_MODEL": env_model or "(using default)",
+            "HERMES_EMBEDDING_BASE_URL": env_base_url or "(not set)",
+            "HERMES_EMBEDDING_API_KEY_ENV": "***" if env_api_key_env else "(not set)",
+        }
+
+        # Check internal state
+        embedding_config = getattr(self, "_embedding_config", None)
+        if embedding_config:
+            status["enabled"] = embedding_config.enabled
+            status["provider_name"] = embedding_config.provider
+            status["model"] = embedding_config.model
+            status["dimension"] = embedding_config.dim
+            status["min_similarity"] = embedding_config.min_similarity
+            status["sync_on_write"] = embedding_config.sync_on_write
+
+        embedding_provider = getattr(self, "_embedding_provider", None)
+        if embedding_provider:
+            status["provider_available"] = embedding_provider.is_available()
+            status["provider_name"] = getattr(embedding_provider, "name", status["provider_name"])
+            status["model"] = getattr(embedding_provider, "model", status["model"])
+
+        semantic_index = getattr(self, "_semantic_index", None)
+        if semantic_index:
+            status["semantic_index_exists"] = True
+            try:
+                stats = semantic_index.get_stats()
+                status["semantic_index_count"] = stats.get("embedding_count", 0)
+            except Exception:
+                pass
+
+        # Clear guidance
+        if status["enabled"] and status["provider_available"]:
+            status["summary"] = (
+                f"嵌入向量已启用，当前提供商: {status['provider_name']}，"
+                f"模型: {status['model']}，已索引 {status['semantic_index_count']} 条记忆。"
+            )
+        elif status["enabled"] and not status["provider_available"]:
+            status["summary"] = (
+                f"嵌入向量已启用但提供商不可用。当前提供商: {status['provider_name']}。"
+                f"请检查 API 密钥和网络连接。"
+            )
+        else:
+            status["summary"] = "嵌入向量未启用。语义搜索和向量召回功能不可用。"
+
+        status["how_to_enable"] = (
+            "设置环境变量 HERMES_EMBEDDING_ENABLED=true 并配置提供商。\n"
+            "选项 1 (测试): HERMES_EMBEDDING_PROVIDER=fake (使用关键词模拟向量)\n"
+            "选项 2 (生产): HERMES_EMBEDDING_PROVIDER=openai_compatible\n"
+            "               HERMES_EMBEDDING_BASE_URL=https://api.example.com\n"
+            "               HERMES_EMBEDDING_API_KEY_ENV=EMBEDDING_API_KEY\n"
+            "               EMBEDDING_API_KEY=your-key\n"
+            "               HERMES_EMBEDDING_MODEL=text-embedding-3-small"
+        )
+
+        status["how_to_check_in_code"] = (
+            "在代码中检查: provider._semantic_index_available 属性 "
+            "或调用 provider.get_embedding_status()['enabled']"
+        )
+
+        return status
+
+    def get_llm_status(self) -> dict:
+        """Get comprehensive LLM semantic extractor status.
+
+        Returns a clear report on whether LLM extraction is enabled,
+        which provider/model is active, and how to enable it.
+
+        Per spec: docx/spec/03_LLM提取器状态诊断_spec.md
+        """
+        import os
+
+        status = {
+            "success": True,
+            "enabled": False,
+            "provider": "none",
+            "model": "",
+            "client_available": False,
+            "client_type": "",
+            "environment": {},
+            "how_to_enable": "",
+        }
+
+        # Check environment
+        env_provider = os.environ.get("LLM_PROVIDER", "none")
+        env_model = os.environ.get("LLM_MODEL", "")
+        minimax_key = os.environ.get("MINIMAX_API_KEY", "")
+        deepseek_key = os.environ.get("DEEPSEEK_API_KEY", "")
+        env_base_url = os.environ.get("LLM_BASE_URL", "")
+
+        status["environment"] = {
+            "LLM_PROVIDER": env_provider or "(not set)",
+            "LLM_MODEL": env_model or "(using default)",
+            "LLM_BASE_URL": env_base_url or "(using default)",
+            "MINIMAX_API_KEY": "*** (set)" if minimax_key else "(not set)",
+            "DEEPSEEK_API_KEY": "*** (set)" if deepseek_key else "(not set)",
+        }
+
+        status["provider"] = env_provider
+
+        # Check client
+        llm_client = getattr(self, "_llm_client", None)
+        if llm_client:
+            status["enabled"] = True
+            status["client_available"] = llm_client.is_available()
+            status["client_type"] = type(llm_client).__name__
+
+            # Try to get model info
+            if hasattr(llm_client, "_model"):
+                status["model"] = llm_client._model
+            elif hasattr(llm_client, "model"):
+                status["model"] = llm_client.model
+
+        # Clear guidance
+        if status["enabled"] and status["client_available"]:
+            status["summary"] = (
+                f"LLM 语义提取已启用，提供商: {env_provider}，"
+                f"模型: {status['model']}。记忆将使用 LLM 进行语义提取。"
+            )
+        elif status["enabled"] and not status["client_available"]:
+            status["summary"] = (
+                f"LLM 提供商 '{env_provider}' 已配置但不可用。"
+                f"请检查 API 密钥和网络连接。将降级使用正则提取。"
+            )
+        else:
+            status["summary"] = (
+                "LLM 语义提取未启用。记忆将仅使用正则表达式提取，"
+                "语义质量有限。建议启用以获得更准确的记忆提取。"
+            )
+
+        status["how_to_enable"] = (
+            "设置 LLM_PROVIDER 环境变量:\n"
+            "  LLM_PROVIDER=minimax  (需要 MINIMAX_API_KEY)\n"
+            "  LLM_PROVIDER=deepseek (需要 DEEPSEEK_API_KEY)\n"
+            "  LLM_PROVIDER=ollama   (需要本地 Ollama 服务)\n"
+            "可选: LLM_MODEL 覆盖默认模型, LLM_BASE_URL 覆盖默认地址"
+        )
+
+        return status
+
 
 def _profile_from_db(db_persona: dict) -> "PersonaProfile":
     """Build a PersonaProfile from database row data.

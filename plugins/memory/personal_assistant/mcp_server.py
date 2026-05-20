@@ -509,7 +509,6 @@ def _handle_system_status(args: dict) -> str:
     """Return full system status: embeddings, LLM, opportunities, FTS, etc."""
     prov = _get_provider()
 
-    # Gather all status info
     status = {
         "success": True,
         "memory_system": {},
@@ -528,61 +527,20 @@ def _handle_system_status(args: dict) -> str:
             "locale": "zh",
         })
         status["memory_system"] = json.loads(stats_raw)
-    except Exception:
-        status["memory_system"] = {"error": "Failed to get stats"}
+    except Exception as e:
+        status["memory_system"] = {"error": str(e)}
 
-    # Embedding status
+    # Embedding status (use dedicated method)
     try:
-        embedding_provider = getattr(prov, "_embedding_provider", None)
-        embedding_config = getattr(prov, "_embedding_config", None)
-        if embedding_config:
-            status["embedding"] = {
-                "enabled": embedding_config.enabled,
-                "provider": embedding_config.provider,
-                "model": embedding_config.model,
-                "dim": embedding_config.dim,
-                "min_similarity": embedding_config.min_similarity,
-                "sync_on_write": embedding_config.sync_on_write,
-            }
-        if embedding_provider:
-            status["embedding"]["available"] = embedding_provider.is_available()
-            status["embedding"]["provider_name"] = getattr(embedding_provider, "name", "unknown")
-
-        # Environment variable info
-        status["embedding"]["env_vars"] = {
-            "HERMES_EMBEDDING_ENABLED": os.environ.get("HERMES_EMBEDDING_ENABLED", "true"),
-            "HERMES_EMBEDDING_PROVIDER": os.environ.get("HERMES_EMBEDDING_PROVIDER", "fake"),
-        }
-        status["embedding"]["how_to_enable"] = (
-            "Set HERMES_EMBEDDING_ENABLED=true and HERMES_EMBEDDING_PROVIDER to "
-            "'openai_compatible' (with API key) or 'fake' (for testing). "
-            "For OpenAI-compatible: also set EMBEDDING_BASE_URL, EMBEDDING_API_KEY_ENV, "
-            "EMBEDDING_MODEL env vars."
-        )
+        embedding_status = prov.get_embedding_status()
+        status["embedding"] = embedding_status
     except Exception as e:
         status["embedding"] = {"error": str(e)}
 
-    # LLM status
+    # LLM status (use dedicated method)
     try:
-        llm_client = getattr(prov, "_llm_client", None)
-        status["llm"] = {
-            "enabled": llm_client is not None,
-            "provider": os.environ.get("LLM_PROVIDER", "none"),
-            "model": os.environ.get("LLM_MODEL", ""),
-        }
-        if llm_client:
-            status["llm"]["available"] = llm_client.is_available()
-        status["llm"]["env_vars"] = {
-            "LLM_PROVIDER": os.environ.get("LLM_PROVIDER", "(not set)"),
-            "MINIMAX_API_KEY": "***" if os.environ.get("MINIMAX_API_KEY") else "(not set)",
-            "DEEPSEEK_API_KEY": "***" if os.environ.get("DEEPSEEK_API_KEY") else "(not set)",
-            "LLM_MODEL": os.environ.get("LLM_MODEL", "(not set)"),
-        }
-        status["llm"]["how_to_enable"] = (
-            "Set LLM_PROVIDER to 'minimax', 'deepseek', or 'ollama'. "
-            "For minimax/deepseek: also set MINIMAX_API_KEY or DEEPSEEK_API_KEY. "
-            "For ollama: ensure ollama is running at http://localhost:11434."
-        )
+        llm_status = prov.get_llm_status()
+        status["llm"] = llm_status
     except Exception as e:
         status["llm"] = {"error": str(e)}
 
@@ -642,6 +600,26 @@ def _handle_system_status(args: dict) -> str:
     }
 
     return json.dumps(status, ensure_ascii=False, indent=2)
+
+
+def _handle_embedding_status(args: dict) -> str:
+    """Dedicated embedding status tool."""
+    prov = _get_provider()
+    try:
+        status = prov.get_embedding_status()
+        return json.dumps(status, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return json.dumps({"success": False, "error": str(e)})
+
+
+def _handle_llm_status(args: dict) -> str:
+    """Dedicated LLM status tool."""
+    prov = _get_provider()
+    try:
+        status = prov.get_llm_status()
+        return json.dumps(status, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return json.dumps({"success": False, "error": str(e)})
 
 
 def _handle_help(args: dict) -> str:
@@ -1273,6 +1251,22 @@ TOOLS = [
         },
     },
     {
+        "name": "memory_embedding_status",
+        "description": "查询嵌入向量系统状态：是否启用、当前提供商、模型、已索引数量、如何启用和配置。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+        },
+    },
+    {
+        "name": "memory_llm_status",
+        "description": "查询LLM语义提取器状态：是否启用、当前提供商、模型、API密钥状态、如何启用和配置。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+        },
+    },
+    {
         "name": "memory_help",
         "description": "显示所有可用命令的分类帮助信息和使用指南。",
         "inputSchema": {
@@ -1338,6 +1332,8 @@ HANDLERS = {
     "memory_train_candidate_reset": _handle_train_candidate_reset,
     # System
     "memory_system_status": _handle_system_status,
+    "memory_embedding_status": _handle_embedding_status,
+    "memory_llm_status": _handle_llm_status,
     "memory_help": _handle_help,
 }
 

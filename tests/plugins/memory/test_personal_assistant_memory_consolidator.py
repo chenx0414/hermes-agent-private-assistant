@@ -242,3 +242,46 @@ class TestMemoryConsolidatorDeep:
         c = MemoryConsolidator(p)
         obs = c.consolidate_all()
         assert obs == []  # Should handle error gracefully
+
+
+class TestConsolidateStreamTargeted:
+    """Tests for the targeted consolidate_stream method."""
+
+    def _make_provider(self):
+        from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
+        import tempfile
+        tmpdir = tempfile.mkdtemp()
+        hp = Path(tmpdir)
+        sp = str(hp / "profile.db")
+        prov = PersonalAssistantProvider(storage_path=sp)
+        prov.initialize(session_id="stream-target", hermes_home=str(hp), locale="zh")
+        return prov
+
+    def test_consolidate_stream_nonexistent_category(self):
+        from plugins.memory.personal_assistant.memory_consolidator import MemoryConsolidator
+        p = self._make_provider()
+        c = MemoryConsolidator(p)
+        result = c.consolidate_stream(99999)
+        assert result is None
+        p._conn.close()
+
+    def test_consolidate_stream_db_error(self):
+        from plugins.memory.personal_assistant.memory_consolidator import MemoryConsolidator
+        p = self._make_provider()
+        p._conn.close()  # Break connection
+        c = MemoryConsolidator(p)
+        result = c.consolidate_stream(1)
+        assert result is None
+
+
+class TestObservationFrozen:
+    """Verify Observation is frozen."""
+
+    def test_observation_is_frozen(self):
+        from plugins.memory.personal_assistant.memory_consolidator import Observation, ObservationType
+        obs = Observation(
+            type=ObservationType.HABIT_PATTERN,
+            summary_en="test",
+        )
+        with __import__("pytest").raises(Exception):
+            obs.summary_en = "modified"  # type: ignore

@@ -50,8 +50,8 @@ def _extract_query_entities(query: str) -> set[str]:
                 entities.add(n2)
             if i + 2 < len(q):
                 n3 = q[i:i+3]
-                # Only accept 3-char name if chars 2-3 are not both particles
-                if len(n3) == 3 and not (n3[1] in _zh_particles and n3[2] in _zh_particles):
+                # Reject if last char is a particle, or if chars 2-3 are both particles
+                if len(n3) == 3 and n3[2] not in _zh_particles and not (n3[1] in _zh_particles and n3[2] in _zh_particles):
                     entities.add(n3)
 
     # Capitalized English names

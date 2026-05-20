@@ -822,3 +822,106 @@ class TestPersonaGuide:
             assert "scenario" in scenario
             assert "solution" in scenario
             assert "commands" in scenario
+
+
+class TestNewSystemTools:
+    """Tests for Phase 1 new MCP tools: memory_system_health, memory_quick_setup, memory_guide."""
+
+    def test_system_health_tool_registered(self, mcp_module):
+        """memory_system_health should be in TOOLS and HANDLERS."""
+        tool_names = {t["name"] for t in mcp_module.TOOLS}
+        assert "memory_system_health" in tool_names
+        assert "memory_system_health" in mcp_module.HANDLERS
+
+    def test_quick_setup_tool_registered(self, mcp_module):
+        tool_names = {t["name"] for t in mcp_module.TOOLS}
+        assert "memory_quick_setup" in tool_names
+        assert "memory_quick_setup" in mcp_module.HANDLERS
+
+    def test_memory_guide_tool_registered(self, mcp_module):
+        tool_names = {t["name"] for t in mcp_module.TOOLS}
+        assert "memory_guide" in tool_names
+        assert "memory_guide" in mcp_module.HANDLERS
+
+    def test_system_health_has_no_required_params(self, mcp_module):
+        for tool in mcp_module.TOOLS:
+            if tool["name"] == "memory_system_health":
+                assert "required" not in tool["inputSchema"] or len(tool["inputSchema"].get("required", [])) == 0
+
+    def test_quick_setup_accepts_component_param(self, mcp_module):
+        for tool in mcp_module.TOOLS:
+            if tool["name"] == "memory_quick_setup":
+                props = tool["inputSchema"].get("properties", {})
+                assert "component" in props
+                assert "provider" in props
+
+    def test_memory_guide_accepts_topic_param(self, mcp_module):
+        for tool in mcp_module.TOOLS:
+            if tool["name"] == "memory_guide":
+                props = tool["inputSchema"].get("properties", {})
+                assert "topic" in props
+
+
+class TestSystemHealthHandler:
+    """Integration tests for memory_system_health handler."""
+
+    def test_health_handler_returns_json(self, mcp_module):
+        result = mcp_module._handle_system_health({})
+        import json
+        data = json.loads(result)
+        assert "status" in data
+        assert "checks" in data
+        assert "recommendations" in data
+
+
+class TestQuickSetupHandler:
+    """Integration tests for memory_quick_setup handler."""
+
+    def test_setup_llm_component(self, mcp_module):
+        result = mcp_module._handle_quick_setup({"component": "llm", "provider": "minimax"})
+        import json
+        data = json.loads(result)
+        assert data["success"] is True
+        assert data["component"] == "llm"
+
+    def test_setup_embeddings_component(self, mcp_module):
+        result = mcp_module._handle_quick_setup({"component": "embeddings"})
+        import json
+        data = json.loads(result)
+        assert data["success"] is True
+
+    def test_setup_persona_component(self, mcp_module):
+        result = mcp_module._handle_quick_setup({"component": "persona", "persona_key": "intern"})
+        import json
+        data = json.loads(result)
+        assert data["success"] is True
+
+    def test_setup_all_default(self, mcp_module):
+        result = mcp_module._handle_quick_setup({})
+        import json
+        data = json.loads(result)
+        assert data["success"] is True
+        assert data["component"] == "all"
+
+
+class TestMemoryGuideHandler:
+    """Integration tests for memory_guide handler."""
+
+    def test_guide_quickstart(self, mcp_module):
+        result = mcp_module._handle_memory_guide({"topic": "quickstart"})
+        import json
+        data = json.loads(result)
+        assert data["success"] is True
+        assert len(data["guide"]) > 0
+
+    def test_guide_personas(self, mcp_module):
+        result = mcp_module._handle_memory_guide({"topic": "personas"})
+        import json
+        data = json.loads(result)
+        assert data["success"] is True
+
+    def test_guide_default_topic(self, mcp_module):
+        result = mcp_module._handle_memory_guide({})
+        import json
+        data = json.loads(result)
+        assert data["success"] is True

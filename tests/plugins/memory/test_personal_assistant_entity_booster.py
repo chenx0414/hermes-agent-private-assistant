@@ -154,3 +154,48 @@ class TestBoostRetrievalResults:
         assert len(boosted) == 2
         assert boosted[0]["score"] == 0.8
         assert boosted[1]["score"] == 0.6
+
+
+class TestEntityBoosterEdgeCases:
+    """Edge cases for entity booster."""
+
+    def test_substring_not_matched_as_entity(self):
+        from plugins.memory.personal_assistant.entity_booster import _extract_query_entities
+        entities = _extract_query_entities("py")
+        # "py" is too short and not in known terms
+        assert "python" not in entities
+
+    def test_chinese_particles_not_included(self):
+        from plugins.memory.personal_assistant.entity_booster import _extract_query_entities
+        entities = _extract_query_entities("段勇在做什么")
+        # "段勇在" should NOT be extracted (在 is a particle)
+        bad = [e for e in entities if "在" in e and len(e) == 3]
+        assert len(bad) == 0, f"Particles should not be in entity names: {bad}"
+
+    def test_known_term_extraction(self):
+        from plugins.memory.personal_assistant.entity_booster import _extract_query_entities
+        entities = _extract_query_entities("using Python and Docker")
+        assert "python" in entities
+        assert "docker" in entities
+
+    def test_boost_with_confidence_ignored(self):
+        """Confidence field in entities should not break boost computation."""
+        from plugins.memory.personal_assistant.entity_booster import compute_entity_boost
+        boost = compute_entity_boost(
+            "Emma works at Google",
+            [{"name": "emma", "type": "person", "confidence": 0.5},
+             {"name": "google", "type": "org", "confidence": 0.9}],
+        )
+        assert boost > 0.0
+
+    def test_boost_results_sorts_by_score(self):
+        from plugins.memory.personal_assistant.entity_booster import boost_retrieval_results
+        results = [
+            {"stream_id": 1, "score": 0.5, "value_json": '{"_entities": [{"name": "python", "type": "tool"}]}'},
+            {"stream_id": 2, "score": 0.8, "value_json": '{}'},
+            {"stream_id": 3, "score": 0.3, "value_json": '{"_entities": [{"name": "python", "type": "tool"}]}'},
+        ]
+        boosted = boost_retrieval_results("Python", results)
+        # Should be sorted by score descending
+        for i in range(len(boosted) - 1):
+            assert boosted[i]["score"] >= boosted[i+1]["score"]

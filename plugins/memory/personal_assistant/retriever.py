@@ -357,9 +357,8 @@ class MemoryRetriever:
                 )
                 value_json = row.get("value_json")
                 if isinstance(value_json, str):
-                    import json as _json
                     try:
-                        value_json = _json.loads(value_json)
+                        value_json = json.loads(value_json)
                     except Exception:
                         value_json = {}
                 entities = value_json.get("_entities", []) if isinstance(value_json, dict) else []
@@ -368,7 +367,9 @@ class MemoryRetriever:
                         resolution.original_query, entities
                     )
                     if entity_boost > 0:
-                        score += entity_boost * 30  # Scale to same range as FTS boost
+                        # Scale to same ~0-15 range as FTS boost (max boost 0.5 * 30 = 15)
+                        ENTITY_BOOST_SCALE = 30
+                        score += entity_boost * ENTITY_BOOST_SCALE
                         reasons = reasons + ("entity",)
             except Exception:
                 pass  # Entity boosting is best-effort

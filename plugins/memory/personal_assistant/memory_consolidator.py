@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -28,7 +29,7 @@ class ObservationType(str, Enum):
     CHANGE_DETECTION = "change_detection"
 
 
-@dataclass
+@dataclass(frozen=True)
 class Observation:
     """A consolidated observation from multiple memory facts."""
 
@@ -73,20 +74,23 @@ def _keyword_overlap_score(
     return intersection / union if union > 0 else 0.0
 
 
+# Compiled regex for keyword extraction (H3: avoid per-call compilation)
+_KEYWORD_RE = re.compile(r'[a-zA-Z]{3,}|[一-鿿]{1,}')
+
+# Stop words filtered from keyword extraction
+_STOP_WORDS = {
+    "the", "and", "for", "with", "this", "that", "from", "have",
+    "has", "had", "was", "are", "were", "been", "can", "will",
+    "does", "did", "each", "every", "some", "any", "all", "both",
+    "的", "了", "是", "在", "我", "有", "和", "就", "不", "人",
+    "都", "一", "一个", "上", "也", "很", "到", "说", "要", "去",
+}
+
+
 def _extract_keywords(text: str) -> list[str]:
     """Extract significant keywords from text."""
-    import re
-    # Split on non-alphanumeric, filter short words
-    words = re.findall(r'[a-zA-Z]{3,}|[一-鿿]{1,}', text.lower())
-    # Filter common stop words
-    stop_words = {
-        "the", "and", "for", "with", "this", "that", "from", "have",
-        "has", "had", "was", "are", "were", "been", "can", "will",
-        "does", "did", "each", "every", "some", "any", "all", "both",
-        "的", "了", "是", "在", "我", "有", "和", "就", "不", "人",
-        "都", "一", "一个", "上", "也", "很", "到", "说", "要", "去",
-    }
-    return [w for w in words if w not in stop_words]
+    words = _KEYWORD_RE.findall(text.lower())
+    return [w for w in words if w not in _STOP_WORDS]
 
 
 def _infer_observation_type(category_code: str) -> ObservationType:
@@ -119,7 +123,7 @@ class MemoryConsolidator:
 
         try:
             conn = self._provider._conn
-            # Get all current memory versions grouped by category
+            # Get current memory versions grouped by category (H4: LIMIT for safety)
             cursor = conn.execute("""
                 SELECT m.stream_id, m.category_code, m.title, m.summary,
                        v.value_json
@@ -127,6 +131,7 @@ class MemoryConsolidator:
                 JOIN memory_versions v ON v.id = m.version_id
                 WHERE m.category_code NOT IN ('observation', 'relationship')
                 ORDER BY m.category_code, m.stream_id
+                LIMIT 500
             """)
 
             rows = cursor.fetchall()
@@ -199,24 +204,119 @@ class MemoryConsolidator:
                     self._store_observation(obs, category)
 
         except Exception as e:
-            logger.debug("Consolidation failed: %s", e)
+            logger.warning("Consolidation failed: %s", e)
 
         return observations
 
     def consolidate_stream(self, stream_id: int) -> Observation | None:
         """Try to consolidate a single stream into an observation.
 
-        Returns Observation if pattern detected, None otherwise.
+        Only examines facts in the same category as the target stream
+        (H3: targeted query instead of full consolidate_all).
         """
-        observations = self.consolidate_all()
-        for obs in observations:
-            if stream_id in obs.source_stream_ids:
-                return obs
+        try:
+            conn = self._provider._conn
+            # Get the target stream's category
+            cursor = conn.execute(
+                "SELECT category_code FROM current_memory_versions WHERE stream_id = ?",
+                (stream_id,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+            category = row[0]
+
+            # Get all facts in same category
+            cursor = conn.execute(
+                """SELECT m.stream_id, m.title, m.summary, v.value_json
+                   FROM current_memory_versions m
+                   JOIN memory_versions v ON v.id = m.version_id
+                   WHERE m.category_code = ?
+                   LIMIT 100""",
+                (category,),
+            )
+            facts = []
+            for r in cursor.fetchall():
+                vj = r[3]
+                if isinstance(vj, str):
+                    try:
+                        vj = json.loads(vj)
+                    except json.JSONDecodeError:
+                        vj = {}
+                content = vj.get("content", {}) if isinstance(vj, dict) else {}
+                facts.append({
+                    "stream_id": r[0],
+                    "title": r[1],
+                    "summary": r[2],
+                    "content_en": content.get("en", ""),
+                    "content_zh": content.get("zh", ""),
+                })
+
+            if len(facts) < 3:
+                return None
+
+            # Check pairwise overlaps involving the target stream
+            all_keywords = [_extract_keywords(f["content_en"] + " " + f["content_zh"]) for f in facts]
+            target_idx = next((i for i, f in enumerate(facts) if f["stream_id"] == stream_id), None)
+            if target_idx is None:
+                return None
+
+            overlapping_streams = {stream_id}
+            for j in range(len(facts)):
+                if j == target_idx:
+                    continue
+                score = _keyword_overlap_score(all_keywords[target_idx], all_keywords[j])
+                if score > 0.25:
+                    overlapping_streams.add(facts[j]["stream_id"])
+
+            if len(overlapping_streams) >= 2:
+                obs_type = _infer_observation_type(category)
+                related_facts = [f for f in facts if f["stream_id"] in overlapping_streams]
+                summary_en, summary_zh = _generate_observation_summary(related_facts, category, obs_type)
+                return Observation(
+                    type=obs_type,
+                    summary_en=summary_en,
+                    summary_zh=summary_zh,
+                    source_stream_ids=sorted(overlapping_streams),
+                    evidence_count=len(overlapping_streams),
+                    confidence=min(0.5 + (len(overlapping_streams) - 2) * 0.15, 0.95),
+                )
+        except Exception as e:
+            logger.warning("Stream consolidation failed for %s: %s", stream_id, e)
+
         return None
 
     def _store_observation(self, obs: Observation, category: str) -> None:
-        """Store a consolidated observation as a new memory stream."""
+        """Store a consolidated observation as a new memory stream.
+
+        Checks for existing observations with the same type and overlapping
+        source streams to avoid duplicates (H2: dedup fix).
+        """
         try:
+            # Check for existing observation with same type
+            conn = self._provider._conn
+            cursor = conn.execute("""
+                SELECT m.stream_id, v.value_json
+                FROM current_memory_versions m
+                JOIN memory_versions v ON v.id = m.version_id
+                WHERE m.category_code = 'observation'
+                LIMIT 100
+            """)
+            for row in cursor.fetchall():
+                try:
+                    vj = row[1]
+                    if isinstance(vj, str):
+                        vj = json.loads(vj)
+                    if isinstance(vj, dict):
+                        tags = vj.get("tags", [])
+                        if obs.type.value in tags:
+                            # Already have an observation of this type
+                            source_ids = vj.get("content", {}).get("en", "")
+                            if str(obs.source_stream_ids) in source_ids:
+                                return  # Exact duplicate
+                except Exception:
+                    pass
+
             self._provider.handle_tool_call("memory", {
                 "action": "add",
                 "content_en": obs.summary_en,
@@ -244,16 +344,16 @@ def _generate_observation_summary(
     ]
 
     if obs_type == ObservationType.HABIT_PATTERN:
-        en = f"User has a pattern of: {', '.join(content_samples[:3])}"
-        zh = f"用户有以下习惯模式：{'、'.join(content_samples[:3])}"
+        en = f"User has a pattern of: {', '.join(s[:80] for s in content_samples[:3])}"
+        zh = f"用户有以下习惯模式：{'、'.join(s[:80] for s in content_samples[:3])}"
     elif obs_type == ObservationType.PREFERENCE_SUMMARY:
-        en = f"User prefers: {', '.join(content_samples[:3])}"
-        zh = f"用户偏好：{'、'.join(content_samples[:3])}"
+        en = f"User prefers: {', '.join(s[:80] for s in content_samples[:3])}"
+        zh = f"用户偏好：{'、'.join(s[:80] for s in content_samples[:3])}"
     elif obs_type == ObservationType.KNOWLEDGE_SYNTHESIS:
-        en = f"User knowledge/works with: {', '.join(content_samples[:3])}"
-        zh = f"用户知识/工作涉及：{'、'.join(content_samples[:3])}"
+        en = f"User knowledge/works with: {', '.join(s[:80] for s in content_samples[:3])}"
+        zh = f"用户知识/工作涉及：{'、'.join(s[:80] for s in content_samples[:3])}"
     else:
-        en = f"Observation from {len(facts)} facts in {category}: {', '.join(content_samples[:2])}"
-        zh = f"从{category}类别的{len(facts)}条记忆中观察到：{'、'.join(content_samples[:2])}"
+        en = f"Observation from {len(facts)} facts in {category}: {', '.join(s[:80] for s in content_samples[:2])}"
+        zh = f"从{category}类别的{len(facts)}条记忆中观察到：{'、'.join(s[:80] for s in content_samples[:2])}"
 
     return en, zh

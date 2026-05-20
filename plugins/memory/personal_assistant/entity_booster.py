@@ -39,16 +39,20 @@ def _extract_query_entities(query: str) -> set[str]:
             entities.add(term)
 
     # Chinese names: 2-3 character patterns starting with common family names
+    # Filter particles/verbs that shouldn't be part of names
+    _zh_particles = set("的了是在和有就不人也都我到说要去会")
     zh_family = "王李张刘陈杨黄赵周吴徐孙马胡朱郭何罗高林郑梁谢宋唐韩曹许邓冯段彭苏潘蔡贾田董袁于余叶蒋杜丁姚姜崔任"
     for i, c in enumerate(q):
         if c in zh_family and i + 1 < len(q):
-            name = q[i:i+2]
-            if len(name) == 2:
-                entities.add(name)
+            n2 = q[i:i+2]
+            # Only accept 2-char name if second char is not a particle
+            if len(n2) == 2 and n2[1] not in _zh_particles:
+                entities.add(n2)
             if i + 2 < len(q):
-                name3 = q[i:i+3]
-                if len(name3) == 3:
-                    entities.add(name3)
+                n3 = q[i:i+3]
+                # Only accept 3-char name if chars 2-3 are not both particles
+                if len(n3) == 3 and not (n3[1] in _zh_particles and n3[2] in _zh_particles):
+                    entities.add(n3)
 
     # Capitalized English names
     en_names = re.findall(r'\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b', query)

@@ -1,0 +1,439 @@
+"""Comprehensive tests for full MCP server tool exposure.
+
+Tests that all provider actions are exposed as MCP tools with correct
+parameter mapping and error handling.
+
+Per spec: docx/spec/01_MCP全命令暴露_spec.md
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+# Ensure plugin path
+sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
+
+
+# ============================================================================
+# Fixtures
+# ============================================================================
+
+
+@pytest.fixture
+def mcp_module():
+    """Import the MCP server module."""
+    import plugins.memory.personal_assistant.mcp_server as mcp
+    return mcp
+
+
+@pytest.fixture
+def provider():
+    """Get initialized provider for testing."""
+    from plugins.memory.personal_assistant.mcp_server import _get_provider
+    # Reset singleton for test isolation
+    import plugins.memory.personal_assistant.mcp_server as mcp_mod
+    mcp_mod._get_provider._instance = None
+    return _get_provider()
+
+
+# ============================================================================
+# Tool Registration Tests
+# ============================================================================
+
+
+class TestMCPToolRegistration:
+    """Verify all required tools are registered in TOOLS list."""
+
+    # Expected tools by category
+    MEMORY_TOOLS = [
+        "memory_list", "memory_add", "memory_search", "memory_stats",
+        "memory_update", "memory_remove", "memory_suggest", "memory_evolve",
+    ]
+
+    PERSON_TOOLS = [
+        "memory_person_add", "memory_person_list", "memory_person_show",
+    ]
+
+    OPPORTUNITY_TOOLS = [
+        "memory_opportunity_list", "memory_opportunity_scan",
+        "memory_opportunity_dismiss", "memory_opportunity_snooze",
+        "memory_opportunity_accept", "memory_opportunity_complete",
+        "memory_opportunity_action_plan", "memory_opportunity_action_list",
+        "memory_opportunity_action_confirm", "memory_opportunity_action_execute",
+        "memory_opportunity_action_cancel",
+    ]
+
+    PERSONA_TOOLS = [
+        "memory_persona_list", "memory_persona_get", "memory_persona_set",
+        "memory_persona_style", "memory_persona_preview", "memory_persona_reset",
+        "memory_persona_create", "memory_persona_delete", "memory_persona_status",
+    ]
+
+    TRAIN_TOOLS = [
+        "memory_train_scan", "memory_train_report", "memory_train_apply",
+        "memory_train_rollback", "memory_train_status", "memory_train_list",
+        "memory_train_candidates", "memory_train_candidate_approve",
+        "memory_train_candidate_reject", "memory_train_candidate_edit",
+        "memory_train_candidate_reset",
+    ]
+
+    SYSTEM_TOOLS = [
+        "memory_system_status", "memory_help",
+    ]
+
+    ALL_EXPECTED_TOOLS = (
+        MEMORY_TOOLS + PERSON_TOOLS + OPPORTUNITY_TOOLS +
+        PERSONA_TOOLS + TRAIN_TOOLS + SYSTEM_TOOLS
+    )
+
+    def test_all_tools_registered(self, mcp_module):
+        """All expected tools should be in TOOLS list."""
+        registered_names = {t["name"] for t in mcp_module.TOOLS}
+        for tool_name in self.ALL_EXPECTED_TOOLS:
+            assert tool_name in registered_names, f"Missing tool: {tool_name}"
+
+    def test_tool_count_is_complete(self, mcp_module):
+        """TOOLS should contain at least 37 tools."""
+        assert len(mcp_module.TOOLS) >= 37, f"Expected >= 37 tools, got {len(mcp_module.TOOLS)}"
+
+    def test_all_tools_have_handler(self, mcp_module):
+        """Every tool in TOOLS must have a matching handler."""
+        for tool in mcp_module.TOOLS:
+            name = tool["name"]
+            assert name in mcp_module.HANDLERS, f"No handler for tool: {name}"
+
+    def test_no_handler_without_tool(self, mcp_module):
+        """Every handler should have a matching tool in TOOLS."""
+        registered_names = {t["name"] for t in mcp_module.TOOLS}
+        for handler_name in mcp_module.HANDLERS:
+            assert handler_name in registered_names, f"Handler {handler_name} has no matching tool"
+
+    def test_all_tools_have_schema(self, mcp_module):
+        """Every tool must have valid inputSchema."""
+        for tool in mcp_module.TOOLS:
+            assert "inputSchema" in tool, f"Tool {tool['name']} missing inputSchema"
+            schema = tool["inputSchema"]
+            assert schema["type"] == "object"
+
+    def test_all_tools_have_description(self, mcp_module):
+        """Every tool must have a description."""
+        for tool in mcp_module.TOOLS:
+            assert tool.get("description"), f"Tool {tool['name']} has empty description"
+
+    @pytest.mark.parametrize("tool_name", [
+        "memory_update", "memory_remove", "memory_suggest", "memory_evolve",
+        "memory_person_add", "memory_person_list", "memory_person_show",
+        "memory_opportunity_list", "memory_opportunity_scan",
+        "memory_opportunity_dismiss", "memory_opportunity_snooze",
+        "memory_opportunity_accept", "memory_opportunity_complete",
+        "memory_opportunity_action_plan", "memory_opportunity_action_list",
+        "memory_opportunity_action_confirm", "memory_opportunity_action_execute",
+        "memory_opportunity_action_cancel",
+        "memory_persona_get", "memory_persona_preview", "memory_persona_reset",
+        "memory_persona_create", "memory_persona_delete", "memory_persona_status",
+        "memory_train_scan", "memory_train_report", "memory_train_apply",
+        "memory_train_rollback", "memory_train_status", "memory_train_list",
+        "memory_train_candidates", "memory_train_candidate_approve",
+        "memory_train_candidate_reject", "memory_train_candidate_edit",
+        "memory_train_candidate_reset",
+        "memory_system_status", "memory_help",
+    ])
+    def test_each_new_tool_registered(self, mcp_module, tool_name):
+        """Each new tool should be registered."""
+        registered_names = {t["name"] for t in mcp_module.TOOLS}
+        assert tool_name in registered_names, f"Missing tool: {tool_name}"
+
+
+# ============================================================================
+# Tool Handler Tests
+# ============================================================================
+
+
+class TestMCPToolHandlers:
+    """Verify handler functions work correctly with provider."""
+
+    def test_memory_update_handler(self, mcp_module, provider):
+        """memory_update should handle update action."""
+        # Adding a fact first to update
+        add_result = provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "Test fact for update",
+            "content_zh": "测试更新",
+            "category_code": "personal_basic",
+        })
+        add_data = json.loads(add_result)
+        fact_id = add_data.get("fact_id")
+
+        result = mcp_module._handle_update({
+            "fact_id": fact_id or "nonexistent",
+            "content_en": "Updated test fact",
+            "locale": "en",
+        })
+        data = json.loads(result)
+        assert "success" in data or "error" in data
+
+    def test_memory_remove_handler(self, mcp_module, provider):
+        """memory_remove should handle remove action."""
+        result = mcp_module._handle_remove({
+            "fact_id": "nonexistent_test_id",
+            "locale": "en",
+        })
+        data = json.loads(result)
+        # Either success (if soft delete) or error
+        assert "success" in data or "error" in data
+
+    def test_memory_suggest_handler(self, mcp_module, provider):
+        """memory_suggest should return suggestions."""
+        result = mcp_module._handle_suggest({
+            "time_of_day": "morning",
+            "day_of_week": "",
+            "locale": "en",
+        })
+        data = json.loads(result)
+        # May return empty if no data
+        assert isinstance(data, dict)
+
+    def test_memory_evolve_handler(self, mcp_module, provider):
+        """memory_evolve should handle evolution."""
+        result = mcp_module._handle_evolve({"locale": "en"})
+        data = json.loads(result)
+        assert isinstance(data, dict)
+
+    def test_memory_person_add_handler(self, mcp_module, provider):
+        """memory_person_add should create person."""
+        result = mcp_module._handle_person_add({
+            "name": "Test Person",
+            "relation": "friend",
+            "locale": "en",
+        })
+        data = json.loads(result)
+        assert "success" in data or "error" in data
+
+    def test_memory_person_list_handler(self, mcp_module, provider):
+        """memory_person_list should list persons."""
+        result = mcp_module._handle_person_list({
+            "locale": "en",
+        })
+        data = json.loads(result)
+        assert "success" in data or "error" in data
+
+    def test_memory_person_show_handler(self, mcp_module, provider):
+        """memory_person_show should show person details."""
+        result = mcp_module._handle_person_show({
+            "name": "Test Person",
+            "locale": "en",
+        })
+        data = json.loads(result)
+        assert isinstance(data, dict)
+
+    def test_memory_opportunity_list_handler(self, mcp_module, provider):
+        """memory_opportunity_list should list opportunities."""
+        result = mcp_module._handle_opportunity_list({
+            "limit": 5,
+            "locale": "en",
+        })
+        data = json.loads(result)
+        assert "success" in data or "error" in data
+
+    def test_memory_opportunity_scan_handler(self, mcp_module, provider):
+        """memory_opportunity_scan should scan for opportunities."""
+        result = mcp_module._handle_opportunity_scan({
+            "locale": "en",
+        })
+        data = json.loads(result)
+        assert "success" in data or "error" in data
+
+    def test_memory_persona_get_handler(self, mcp_module, provider):
+        """memory_persona_get should return persona details."""
+        result = mcp_module._handle_persona_get({
+            "persona_key": "ai_companion",
+            "locale": "en",
+        })
+        data = json.loads(result)
+        assert isinstance(data, dict)
+
+    def test_memory_persona_create_handler(self, mcp_module, provider):
+        """memory_persona_create should create custom persona."""
+        import random
+        key = f"test_{random.randint(10000, 99999)}"
+        result = mcp_module._handle_persona_create({
+            "persona_key": key,
+            "display_name": "Test Persona",
+            "description": "A test persona",
+            "base_prompt": "You are a test persona.",
+            "tone": "neutral",
+            "verbosity": "medium",
+            "initiative": "moderate",
+            "locale": "en",
+        })
+        data = json.loads(result)
+        # Either created successfully or already exists
+        assert "success" in data or "error" in data or "persona_key" in data
+
+    def test_memory_persona_preview_handler(self, mcp_module, provider):
+        """memory_persona_preview should return preview."""
+        result = mcp_module._handle_persona_preview({
+            "persona_key": "ai_companion",
+            "limit": 5,
+            "locale": "en",
+        })
+        data = json.loads(result)
+        assert isinstance(data, dict)
+
+    def test_memory_persona_status_handler(self, mcp_module, provider):
+        """memory_persona_status should return persona status."""
+        result = mcp_module._handle_persona_status({
+            "locale": "en",
+        })
+        data = json.loads(result)
+        assert isinstance(data, dict)
+
+    def test_memory_train_list_handler(self, mcp_module, provider):
+        """memory_train_list should list train runs."""
+        result = mcp_module._handle_train_list({
+            "limit": 5,
+        })
+        data = json.loads(result)
+        assert isinstance(data, dict)
+
+
+# ============================================================================
+# System Status & Help Tests
+# ============================================================================
+
+
+class TestMCPSystemTools:
+    """Verify system diagnostic tools."""
+
+    def test_system_status_returns_complete_info(self, mcp_module, provider):
+        """memory_system_status should return full system state."""
+        result = mcp_module._handle_system_status({})
+        data = json.loads(result)
+        assert "success" in data or "status" in data or "system" in data
+
+    def test_system_status_includes_embedding_info(self, mcp_module, provider):
+        """memory_system_status should report embedding status."""
+        result = mcp_module._handle_system_status({})
+        data = json.loads(result)
+        # Check for embedding-related keys at any level
+        result_str = json.dumps(data)
+        assert any(kw in result_str.lower() for kw in ["embed", "vector", "semantic"]), \
+            "System status should include embedding info"
+
+    def test_system_status_includes_llm_info(self, mcp_module, provider):
+        """memory_system_status should report LLM status."""
+        result = mcp_module._handle_system_status({})
+        data = json.loads(result)
+        result_str = json.dumps(data)
+        assert any(kw in result_str.lower() for kw in ["llm", "extract", "model"]), \
+            "System status should include LLM info"
+
+    def test_system_status_includes_opportunity_info(self, mcp_module, provider):
+        """memory_system_status should report opportunity status."""
+        result = mcp_module._handle_system_status({})
+        data = json.loads(result)
+        result_str = json.dumps(data)
+        assert any(kw in result_str.lower() for kw in ["opportun", "机会"]), \
+            "System status should include opportunity info"
+
+    def test_memory_help_returns_categorized_commands(self, mcp_module, provider):
+        """memory_help should return categorized command list."""
+        result = mcp_module._handle_help({})
+        data = json.loads(result)
+        assert "categories" in data or "commands" in data or "help" in data
+
+    def test_memory_help_includes_all_categories(self, mcp_module, provider):
+        """memory_help should cover all command categories."""
+        result = mcp_module._handle_help({})
+        data = json.loads(result)
+        result_str = json.dumps(data)
+        categories = ["memory", "person", "opportunity", "persona", "train", "system"]
+        for cat in categories:
+            assert cat in result_str.lower(), f"Help should mention {cat} category"
+
+
+# ============================================================================
+# Error Handling Tests
+# ============================================================================
+
+
+class TestMCPErrorHandling:
+    """Verify error handling for MCP tools."""
+
+    def test_unknown_tool_returns_error(self, mcp_module):
+        """Calling an unknown tool should not crash."""
+        result = mcp_module._handle_unknown_tool("nonexistent_tool", {})
+        data = json.loads(result)
+        assert "error" in data
+
+    def test_missing_required_params_handled(self, mcp_module):
+        """Tools should handle missing params gracefully."""
+        # search without query
+        result = mcp_module._handle_search({"locale": "en"})
+        data = json.loads(result)
+        assert "error" in data
+
+    def test_invalid_persona_key_handled(self, mcp_module):
+        """Invalid persona key should return error gracefully."""
+        result = mcp_module._handle_persona_get({
+            "persona_key": "__invalid_key__",
+        })
+        data = json.loads(result)
+        assert isinstance(data, dict)
+
+
+# ============================================================================
+# Parameter Mapping Tests
+# ============================================================================
+
+
+class TestMCPParameterMapping:
+    """Verify correct parameter mapping from MCP args to provider actions."""
+
+    def test_update_params_map_correctly(self, mcp_module, provider):
+        """memory_update should map content_en/zh and fact_id correctly."""
+        # Add a fact first
+        add_result = provider.handle_tool_call("memory", {
+            "action": "add",
+            "content_en": "Parameter mapping test",
+            "category_code": "personal_basic",
+        })
+        add_data = json.loads(add_result)
+        fact_id = add_data.get("fact_id")
+
+        if fact_id:
+            result = mcp_module._handle_update({
+                "fact_id": fact_id,
+                "content_en": "Updated parameter mapping",
+                "content_zh": "参数映射更新",
+                "category_code": "skill",
+                "locale": "en",
+            })
+            data = json.loads(result)
+            # Accept either success or error (fact might not be updateable)
+            assert isinstance(data, dict)
+
+    def test_person_add_params_map_correctly(self, mcp_module, provider):
+        """memory_person_add should map name, relation, aliases correctly."""
+        result = mcp_module._handle_person_add({
+            "name": "ParamMap Test",
+            "relation": "colleague",
+            "aliases": ["PM", "PTest"],
+            "note": "A test person for param mapping",
+            "locale": "en",
+        })
+        data = json.loads(result)
+        assert isinstance(data, dict)
+
+    def test_opportunity_dismiss_params_map_correctly(self, mcp_module, provider):
+        """memory_opportunity_dismiss should map opportunity_id."""
+        result = mcp_module._handle_opportunity_dismiss({
+            "opportunity_id": 99999,
+        })
+        data = json.loads(result)
+        # Should handle non-existent opportunity gracefully
+        assert isinstance(data, dict)

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 from typing import Any
 
@@ -47,80 +48,723 @@ def _get_provider() -> Any:
 _get_provider._instance = None
 
 
+# ============================================================================
+# Handler Functions
+# ============================================================================
+
+
 def _handle_list(args: dict) -> str:
     prov = _get_provider()
     return prov.handle_tool_call("personal_assistant", {
         "action": "list",
+        "category": args.get("category"),
         "locale": args.get("locale", "en"),
     })
 
 
 def _handle_add(args: dict) -> str:
+    content_en = args.get("content_en", "")
+    if not content_en:
+        return json.dumps({"error": "content_en is required", "code": "MISSING_PARAM"})
     prov = _get_provider()
     return prov.handle_tool_call("memory", {
         "action": "add",
-        "content_en": args.get("content_en", ""),
-        "content_zh": args.get("content_zh", args.get("content_en", "")),
+        "content_en": content_en,
+        "content_zh": args.get("content_zh", content_en),
         "category_code": args.get("category_code", "personal_basic"),
         "tags": args.get("tags", []),
     })
 
 
 def _handle_search(args: dict) -> str:
+    query = args.get("query", "")
+    if not query:
+        return json.dumps({"error": "query is required", "code": "MISSING_PARAM"})
     prov = _get_provider()
     return prov.handle_tool_call("personal_assistant", {
         "action": "search",
-        "query": args["query"],
+        "query": query,
         "locale": args.get("locale", "en"),
     })
+
+
+def _handle_stats(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("personal_assistant", {
+        "action": "stats",
+        "locale": args.get("locale", "en"),
+    })
+
+
+def _handle_update(args: dict) -> str:
+    fact_id = args.get("fact_id", "")
+    if not fact_id:
+        return json.dumps({"error": "fact_id is required", "code": "MISSING_PARAM"})
+    prov = _get_provider()
+    updates = {}
+    if args.get("content_en"):
+        updates["content"] = {"en": args["content_en"]}
+    if args.get("content_zh"):
+        if "content" not in updates:
+            updates["content"] = {}
+        updates["content"]["zh"] = args["content_zh"]
+    if args.get("category_code"):
+        updates["category"] = args["category_code"]
+    if not updates:
+        return json.dumps({"error": "At least one of content_en, content_zh, or category_code required"})
+    return prov.handle_tool_call("personal_assistant", {
+        "action": "update",
+        "fact_id": fact_id,
+        "updates": updates,
+    })
+
+
+def _handle_remove(args: dict) -> str:
+    fact_id = args.get("fact_id", "")
+    if not fact_id:
+        return json.dumps({"error": "fact_id is required", "code": "MISSING_PARAM"})
+    prov = _get_provider()
+    return prov.handle_tool_call("personal_assistant", {
+        "action": "remove",
+        "fact_id": fact_id,
+    })
+
+
+def _handle_suggest(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("personal_assistant", {
+        "action": "suggest",
+        "time_of_day": args.get("time_of_day", ""),
+        "day_of_week": args.get("day_of_week", ""),
+        "locale": args.get("locale", "en"),
+    })
+
+
+def _handle_evolve(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("personal_assistant", {
+        "action": "evolve",
+    })
+
+
+# --- Person handlers ---
+
+
+def _handle_person_add(args: dict) -> str:
+    prov = _get_provider()
+    call_args = {
+        "action": "person_add",
+        "name": args.get("name", ""),
+        "relation": args.get("relation", ""),
+        "locale": args.get("locale", "en"),
+    }
+    if args.get("aliases"):
+        call_args["aliases"] = args["aliases"]
+    if args.get("note"):
+        call_args["note"] = args["note"]
+    return prov.handle_tool_call("personal_assistant", call_args)
+
+
+def _handle_person_list(args: dict) -> str:
+    prov = _get_provider()
+    call_args = {
+        "action": "person_list",
+        "locale": args.get("locale", "en"),
+    }
+    if args.get("relation"):
+        call_args["relation"] = args["relation"]
+    if args.get("query"):
+        call_args["query"] = args["query"]
+    if args.get("include_aliases"):
+        call_args["include_aliases"] = True
+    call_args["limit"] = args.get("limit", 50)
+    return prov.handle_tool_call("personal_assistant", call_args)
+
+
+def _handle_person_show(args: dict) -> str:
+    prov = _get_provider()
+    call_args = {
+        "action": "person_show",
+        "locale": args.get("locale", "en"),
+    }
+    if args.get("name"):
+        call_args["name"] = args["name"]
+    if args.get("id"):
+        call_args["id"] = args["id"]
+    if args.get("include_memories"):
+        call_args["include_memories"] = True
+    if args.get("include_history"):
+        call_args["include_history"] = True
+    return prov.handle_tool_call("personal_assistant", call_args)
+
+
+# --- Opportunity handlers ---
+
+
+def _handle_opportunity_list(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "opportunity_list",
+        "limit": args.get("limit", 10),
+        "opportunity_type": args.get("opportunity_type"),
+        "locale": args.get("locale", "en"),
+    })
+
+
+def _handle_opportunity_scan(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "opportunity_scan",
+        "locale": args.get("locale", "en"),
+    })
+
+
+def _handle_opportunity_dismiss(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "opportunity_dismiss",
+        "opportunity_id": args.get("opportunity_id", 0),
+    })
+
+
+def _handle_opportunity_snooze(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "opportunity_snooze",
+        "opportunity_id": args.get("opportunity_id", 0),
+        "snooze_until": args.get("snooze_until", ""),
+    })
+
+
+def _handle_opportunity_accept(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "opportunity_accept",
+        "opportunity_id": args.get("opportunity_id", 0),
+    })
+
+
+def _handle_opportunity_complete(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "opportunity_complete",
+        "opportunity_id": args.get("opportunity_id", 0),
+    })
+
+
+def _handle_opportunity_action_plan(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("personal_assistant", {
+        "action": "opportunity_action_plan",
+        "opportunity_id": args.get("opportunity_id", 0),
+    })
+
+
+def _handle_opportunity_action_list(args: dict) -> str:
+    prov = _get_provider()
+    call_args = {"action": "opportunity_action_list"}
+    if args.get("opportunity_id"):
+        call_args["opportunity_id"] = args["opportunity_id"]
+    return prov.handle_tool_call("personal_assistant", call_args)
+
+
+def _handle_opportunity_action_confirm(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("personal_assistant", {
+        "action": "opportunity_action_confirm",
+        "action_id": args.get("action_id", 0),
+        "confirm": True,
+    })
+
+
+def _handle_opportunity_action_execute(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("personal_assistant", {
+        "action": "opportunity_action_execute",
+        "action_id": args.get("action_id", 0),
+        "confirm": args.get("confirm", False),
+    })
+
+
+def _handle_opportunity_action_cancel(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("personal_assistant", {
+        "action": "opportunity_action_cancel",
+        "action_id": args.get("action_id", 0),
+    })
+
+
+# --- Persona handlers ---
 
 
 def _handle_persona_list(args: dict) -> str:
     prov = _get_provider()
     return prov.handle_tool_call("memory", {
         "action": "persona_list",
+        "include_inactive": args.get("include_inactive", False),
+    })
+
+
+def _handle_persona_get(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "persona_get",
+        "persona_key": args.get("persona_key", ""),
     })
 
 
 def _handle_persona_set(args: dict) -> str:
     prov = _get_provider()
+    scope = args.get("persona_scope", "default")
+    if args.get("default"):
+        scope = "default"
+    elif args.get("session_id"):
+        scope = "session"
     return prov.handle_tool_call("memory", {
         "action": "persona_set",
-        "persona_key": args["persona_key"],
-        "persona_scope": args.get("persona_scope", "default"),
+        "persona_key": args.get("persona_key", ""),
+        "persona_scope": scope,
+        "session_id": args.get("session_id", ""),
     })
 
 
 def _handle_persona_style(args: dict) -> str:
     prov = _get_provider()
+    style = {}
+    for k in ("tone", "verbosity", "initiative", "user_address"):
+        if k in args and args[k]:
+            style[k] = args[k]
     return prov.handle_tool_call("memory", {
         "action": "persona_update_style",
-        "persona_key": args["persona_key"],
-        "style": {
-            k: v for k, v in args.items()
-            if k in ("tone", "verbosity", "initiative", "user_address", "closeness")
-        },
+        "persona_key": args.get("persona_key", ""),
+        "style": style,
     })
 
 
+def _handle_persona_preview(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "persona_preview",
+        "persona_key": args.get("persona_key", ""),
+        "limit": args.get("limit", 8),
+    })
+
+
+def _handle_persona_reset(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "persona_reset",
+        "persona_key": args.get("persona_key", ""),
+    })
+
+
+def _handle_persona_create(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "persona_create",
+        "persona_key": args.get("persona_key", ""),
+        "display_name": args.get("display_name", ""),
+        "description": args.get("description", ""),
+        "base_prompt": args.get("base_prompt", ""),
+        "tone": args.get("tone", "neutral"),
+        "verbosity": args.get("verbosity", "medium"),
+        "initiative": args.get("initiative", "moderate"),
+    })
+
+
+def _handle_persona_delete(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "persona_delete",
+        "persona_key": args.get("persona_key", ""),
+    })
+
+
+def _handle_persona_status(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "persona_status",
+    })
+
+
+# --- Train handlers ---
+
+
+def _handle_train_scan(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "train_scan",
+        "path": args.get("path", ""),
+        "mode": args.get("mode", "auto"),
+        "dry_run": args.get("dry_run", True),
+        "since": args.get("since", ""),
+        "until": args.get("until", ""),
+        "max_files": args.get("max_files", 0),
+        "use_llm": args.get("use_llm", False),
+    })
+
+
+def _handle_train_report(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "train_report",
+        "run_id": args.get("run_id", ""),
+    })
+
+
+def _handle_train_apply(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "train_apply",
+        "run_id": args.get("run_id", ""),
+        "include_review": args.get("include_review", False),
+        "approved_only": args.get("approved_only", False),
+    })
+
+
+def _handle_train_rollback(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "train_rollback",
+        "run_id": args.get("run_id", ""),
+    })
+
+
+def _handle_train_status(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "train_status",
+        "run_id": args.get("run_id", ""),
+    })
+
+
+def _handle_train_list(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "train_list",
+        "limit": args.get("limit", 10),
+    })
+
+
+def _handle_train_candidates(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "train_candidates",
+        "run_id": args.get("run_id", ""),
+        "status": args.get("status"),
+        "limit": args.get("limit", 50),
+        "offset": args.get("offset", 0),
+    })
+
+
+def _handle_train_candidate_approve(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "train_candidate_approve",
+        "candidate_id": args.get("candidate_id", 0),
+        "reason": args.get("reason", ""),
+    })
+
+
+def _handle_train_candidate_reject(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "train_candidate_reject",
+        "candidate_id": args.get("candidate_id", 0),
+        "reason": args.get("reason", ""),
+    })
+
+
+def _handle_train_candidate_edit(args: dict) -> str:
+    prov = _get_provider()
+    call_args = {
+        "action": "train_candidate_edit",
+        "candidate_id": args.get("candidate_id", 0),
+        "reason": args.get("reason", ""),
+    }
+    if args.get("category_code"):
+        call_args["category_code"] = args["category_code"]
+    content = {}
+    if args.get("content_zh"):
+        content["zh"] = args["content_zh"]
+    if args.get("content_en"):
+        content["en"] = args["content_en"]
+    if content:
+        call_args["content"] = content
+    return prov.handle_tool_call("memory", call_args)
+
+
+def _handle_train_candidate_reset(args: dict) -> str:
+    prov = _get_provider()
+    return prov.handle_tool_call("memory", {
+        "action": "train_candidate_reset",
+        "candidate_id": args.get("candidate_id", 0),
+    })
+
+
+# --- System diagnostic handlers ---
+
+
+def _handle_system_status(args: dict) -> str:
+    """Return full system status: embeddings, LLM, opportunities, FTS, etc."""
+    prov = _get_provider()
+
+    # Gather all status info
+    status = {
+        "success": True,
+        "memory_system": {},
+        "embedding": {},
+        "llm": {},
+        "opportunities": {},
+        "search": {},
+        "persona": {},
+        "configuration": {},
+    }
+
+    # Memory system stats
+    try:
+        stats_raw = prov.handle_tool_call("personal_assistant", {
+            "action": "stats",
+            "locale": "zh",
+        })
+        status["memory_system"] = json.loads(stats_raw)
+    except Exception:
+        status["memory_system"] = {"error": "Failed to get stats"}
+
+    # Embedding status
+    try:
+        embedding_provider = getattr(prov, "_embedding_provider", None)
+        embedding_config = getattr(prov, "_embedding_config", None)
+        if embedding_config:
+            status["embedding"] = {
+                "enabled": embedding_config.enabled,
+                "provider": embedding_config.provider,
+                "model": embedding_config.model,
+                "dim": embedding_config.dim,
+                "min_similarity": embedding_config.min_similarity,
+                "sync_on_write": embedding_config.sync_on_write,
+            }
+        if embedding_provider:
+            status["embedding"]["available"] = embedding_provider.is_available()
+            status["embedding"]["provider_name"] = getattr(embedding_provider, "name", "unknown")
+
+        # Environment variable info
+        status["embedding"]["env_vars"] = {
+            "HERMES_EMBEDDING_ENABLED": os.environ.get("HERMES_EMBEDDING_ENABLED", "true"),
+            "HERMES_EMBEDDING_PROVIDER": os.environ.get("HERMES_EMBEDDING_PROVIDER", "fake"),
+        }
+        status["embedding"]["how_to_enable"] = (
+            "Set HERMES_EMBEDDING_ENABLED=true and HERMES_EMBEDDING_PROVIDER to "
+            "'openai_compatible' (with API key) or 'fake' (for testing). "
+            "For OpenAI-compatible: also set EMBEDDING_BASE_URL, EMBEDDING_API_KEY_ENV, "
+            "EMBEDDING_MODEL env vars."
+        )
+    except Exception as e:
+        status["embedding"] = {"error": str(e)}
+
+    # LLM status
+    try:
+        llm_client = getattr(prov, "_llm_client", None)
+        status["llm"] = {
+            "enabled": llm_client is not None,
+            "provider": os.environ.get("LLM_PROVIDER", "none"),
+            "model": os.environ.get("LLM_MODEL", ""),
+        }
+        if llm_client:
+            status["llm"]["available"] = llm_client.is_available()
+        status["llm"]["env_vars"] = {
+            "LLM_PROVIDER": os.environ.get("LLM_PROVIDER", "(not set)"),
+            "MINIMAX_API_KEY": "***" if os.environ.get("MINIMAX_API_KEY") else "(not set)",
+            "DEEPSEEK_API_KEY": "***" if os.environ.get("DEEPSEEK_API_KEY") else "(not set)",
+            "LLM_MODEL": os.environ.get("LLM_MODEL", "(not set)"),
+        }
+        status["llm"]["how_to_enable"] = (
+            "Set LLM_PROVIDER to 'minimax', 'deepseek', or 'ollama'. "
+            "For minimax/deepseek: also set MINIMAX_API_KEY or DEEPSEEK_API_KEY. "
+            "For ollama: ensure ollama is running at http://localhost:11434."
+        )
+    except Exception as e:
+        status["llm"] = {"error": str(e)}
+
+    # Opportunity system status
+    try:
+        opp_raw = prov.handle_tool_call("memory", {
+            "action": "opportunity_list",
+            "limit": 5,
+            "locale": "zh",
+        })
+        opp_data = json.loads(opp_raw)
+        status["opportunities"] = {
+            "system_enabled": True,
+            "active_count": len(opp_data.get("opportunities", [])),
+            "trigger_description": (
+                "Opportunities are discovered during sync_turn() and can also be "
+                "triggered manually via opportunity_scan. The system checks for new "
+                "opportunities on each conversation turn when enough memory data exists."
+            ),
+        }
+        if opp_data.get("success"):
+            status["opportunities"]["recent"] = opp_data.get("opportunities", [])
+    except Exception as e:
+        status["opportunities"] = {"error": str(e)}
+
+    # Search/FTS status
+    try:
+        search_index = getattr(prov, "_search_index", None)
+        if search_index:
+            status["search"] = {
+                "fts5_available": search_index.is_available() if hasattr(search_index, "is_available") else "unknown",
+                "type": "FTS5 + CJK n-gram",
+            }
+        semantic_index = getattr(prov, "_semantic_index", None)
+        if semantic_index:
+            status["search"]["semantic_available"] = semantic_index.is_available() if hasattr(semantic_index, "is_available") else "unknown"
+    except Exception as e:
+        status["search"] = {"error": str(e)}
+
+    # Persona status
+    try:
+        persona_raw = prov.handle_tool_call("memory", {"action": "persona_status"})
+        status["persona"] = json.loads(persona_raw)
+    except Exception:
+        try:
+            persona_raw = prov.handle_tool_call("memory", {"action": "persona_list"})
+            status["persona"] = json.loads(persona_raw)
+        except Exception as e:
+            status["persona"] = {"error": str(e)}
+
+    # Configuration summary
+    status["configuration"] = {
+        "hermes_home": str(getattr(prov, "_hermes_home", "unknown")),
+        "storage_path": str(getattr(prov, "_storage_path", "unknown")),
+        "locale": getattr(prov, "_locale", "zh"),
+        "initialized": getattr(prov, "_initialized", False),
+    }
+
+    return json.dumps(status, ensure_ascii=False, indent=2)
+
+
+def _handle_help(args: dict) -> str:
+    """Return categorized help for all available MCP tools."""
+    help_data = {
+        "success": True,
+        "description": "Hermes Personal Assistant Memory System - Available Commands",
+        "categories": {
+            "memory": {
+                "description": "记忆管理 - Memory CRUD operations",
+                "tools": {
+                    "memory_add": "Add a new memory (--en/--zh content, category, tags)",
+                    "memory_list": "List all memories (filter by --category, --locale)",
+                    "memory_search": "Search memories by query text",
+                    "memory_update": "Update a memory by fact_id",
+                    "memory_remove": "Remove a memory by fact_id",
+                    "memory_stats": "Show memory statistics (total, categories, trust scores)",
+                    "memory_suggest": "Get proactive suggestions based on time/context",
+                    "memory_evolve": "Run memory evolution (decay & archive)",
+                },
+            },
+            "person": {
+                "description": "人物管理 - Person profile management",
+                "tools": {
+                    "memory_person_add": "Add a person profile (--name, --relation, --alias, --note)",
+                    "memory_person_list": "List all person profiles (filter by --relation)",
+                    "memory_person_show": "Show person details (--include-memories, --include-history)",
+                },
+            },
+            "opportunity": {
+                "description": "机会管理 - Proactive opportunity discovery",
+                "tools": {
+                    "memory_opportunity_list": "List active opportunities",
+                    "memory_opportunity_scan": "Scan memories to discover new opportunities",
+                    "memory_opportunity_dismiss": "Dismiss an opportunity",
+                    "memory_opportunity_snooze": "Snooze an opportunity (--until ISO date)",
+                    "memory_opportunity_accept": "Accept an opportunity",
+                    "memory_opportunity_complete": "Mark opportunity as completed",
+                    "memory_opportunity_action_plan": "Plan actions for an opportunity",
+                    "memory_opportunity_action_list": "List planned actions (optionally by opportunity)",
+                    "memory_opportunity_action_confirm": "Confirm an action for execution",
+                    "memory_opportunity_action_execute": "Execute a confirmed action",
+                    "memory_opportunity_action_cancel": "Cancel a planned action",
+                },
+            },
+            "persona": {
+                "description": "人设管理 - Persona management",
+                "tools": {
+                    "memory_persona_list": "List all available personas",
+                    "memory_persona_get": "Get persona details by key",
+                    "memory_persona_set": "Set active persona (--default or --session)",
+                    "memory_persona_style": "Customize persona style (tone, verbosity, etc.)",
+                    "memory_persona_preview": "Preview persona injection effect",
+                    "memory_persona_reset": "Reset persona to factory defaults",
+                    "memory_persona_create": "Create a custom persona",
+                    "memory_persona_delete": "Delete a custom persona",
+                    "memory_persona_status": "Show current persona activation status",
+                },
+            },
+            "train": {
+                "description": "训练管理 - Batch memory training",
+                "tools": {
+                    "memory_train_scan": "Scan path for candidate memories (--mode, --use-llm)",
+                    "memory_train_report": "Show detailed train run report",
+                    "memory_train_apply": "Apply train run writes",
+                    "memory_train_rollback": "Rollback train run writes",
+                    "memory_train_status": "Show train run status",
+                    "memory_train_list": "List all train runs",
+                    "memory_train_candidates": "List candidates for a run (filter by --status)",
+                    "memory_train_candidate_approve": "Approve a candidate",
+                    "memory_train_candidate_reject": "Reject a candidate",
+                    "memory_train_candidate_edit": "Edit a candidate's content/category",
+                    "memory_train_candidate_reset": "Reset a candidate decision to planned",
+                },
+            },
+            "system": {
+                "description": "系统诊断 - System diagnostics and configuration",
+                "tools": {
+                    "memory_system_status": "Full system status: embeddings, LLM, opportunities, FTS, persona",
+                    "memory_help": "Show this help information",
+                },
+            },
+        },
+        "quick_start": {
+            "check_status": "Use memory_system_status to check system configuration",
+            "set_persona": "Use memory_persona_set to choose your preferred persona",
+            "add_memory": 'Use memory_add with content_en="User likes Python" category_code="skill"',
+            "search_memory": 'Use memory_search with query="Python"',
+        },
+    }
+    return json.dumps(help_data, ensure_ascii=False, indent=2)
+
+
+def _handle_unknown_tool(name: str, args: dict) -> str:
+    """Return error for unknown tool names."""
+    return json.dumps({"error": f"Unknown tool: {name}", "code": "UNKNOWN_TOOL"})
+
+
+# ============================================================================
+# Tool Definitions
+# ============================================================================
+
+
 TOOLS = [
+    # --- Memory CRUD ---
     {
         "name": "memory_list",
-        "description": "List all stored personal assistant memories. Optionally filter by category.",
+        "description": "列出所有记忆。可按分类过滤，按语言选择显示。",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "category": {"type": "string", "description": "Filter by category code"},
                 "locale": {"type": "string", "description": "Language: en or zh", "default": "en"},
             },
         },
     },
     {
         "name": "memory_add",
-        "description": "Add a new personal assistant memory about the user.",
+        "description": "添加新的个人助理记忆。支持中英双语内容、分类和标签。",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "content_en": {"type": "string", "description": "English content"},
+                "content_en": {"type": "string", "description": "English content (required)"},
                 "content_zh": {"type": "string", "description": "Chinese content"},
                 "category_code": {
                     "type": "string",
@@ -134,7 +778,7 @@ TOOLS = [
     },
     {
         "name": "memory_search",
-        "description": "Search stored memories by query text.",
+        "description": "搜索存储的记忆。支持中英文查询，返回相关记忆及匹配分数。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -145,61 +789,562 @@ TOOLS = [
         },
     },
     {
+        "name": "memory_update",
+        "description": "更新已有记忆。按 fact_id 指定要更新的记忆。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "fact_id": {"type": "string", "description": "Fact ID to update"},
+                "content_en": {"type": "string", "description": "Updated English content"},
+                "content_zh": {"type": "string", "description": "Updated Chinese content"},
+                "category_code": {"type": "string", "description": "Updated category code"},
+            },
+            "required": ["fact_id"],
+        },
+    },
+    {
+        "name": "memory_remove",
+        "description": "删除记忆。按 fact_id 指定要删除的记忆。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "fact_id": {"type": "string", "description": "Fact ID to remove"},
+            },
+            "required": ["fact_id"],
+        },
+    },
+    {
+        "name": "memory_stats",
+        "description": "获取记忆统计：总数、分类分布、信任分数等。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "locale": {"type": "string", "default": "en"},
+            },
+        },
+    },
+    {
+        "name": "memory_suggest",
+        "description": "获取主动建议。可指定时间段和星期几获取相关建议。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "time_of_day": {"type": "string", "description": "morning, afternoon, evening"},
+                "day_of_week": {"type": "string", "description": "Day of week"},
+                "locale": {"type": "string", "default": "en"},
+            },
+        },
+    },
+    {
+        "name": "memory_evolve",
+        "description": "执行记忆演化：衰减旧记忆、归档不活跃记忆。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+        },
+    },
+
+    # --- Person Management ---
+    {
+        "name": "memory_person_add",
+        "description": "添加人物档案。记录姓名、关系、别名和备注。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Person name"},
+                "relation": {"type": "string", "description": "Relation: friend, colleague, leader, family, etc."},
+                "aliases": {"type": "array", "items": {"type": "string"}, "description": "Additional aliases"},
+                "note": {"type": "string", "description": "Initial note about this person"},
+                "locale": {"type": "string", "default": "en"},
+            },
+            "required": ["name", "relation"],
+        },
+    },
+    {
+        "name": "memory_person_list",
+        "description": "列出所有人物档案。可按关系类型过滤。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "relation": {"type": "string", "description": "Filter by relation type"},
+                "query": {"type": "string", "description": "Search query"},
+                "include_aliases": {"type": "boolean", "description": "Include alias information"},
+                "limit": {"type": "integer", "default": 50},
+                "locale": {"type": "string", "default": "en"},
+            },
+        },
+    },
+    {
+        "name": "memory_person_show",
+        "description": "查看人物详情：基本档案、关联记忆、关系历史。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Person name"},
+                "id": {"type": "string", "description": "Person ID (alternative to name)"},
+                "include_memories": {"type": "boolean", "description": "Include associated memories"},
+                "include_history": {"type": "boolean", "description": "Include relationship history"},
+                "locale": {"type": "string", "default": "en"},
+            },
+        },
+    },
+
+    # --- Opportunity Management ---
+    {
+        "name": "memory_opportunity_list",
+        "description": "列出活跃的主动机会。可按类型过滤。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "default": 10, "description": "Max results"},
+                "opportunity_type": {"type": "string", "description": "Filter by opportunity type"},
+                "locale": {"type": "string", "default": "en"},
+            },
+        },
+    },
+    {
+        "name": "memory_opportunity_scan",
+        "description": "扫描已有记忆，发现新的主动机会。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "locale": {"type": "string", "default": "en"},
+            },
+        },
+    },
+    {
+        "name": "memory_opportunity_dismiss",
+        "description": "忽略一个机会。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "opportunity_id": {"type": "integer", "description": "Opportunity ID to dismiss"},
+            },
+            "required": ["opportunity_id"],
+        },
+    },
+    {
+        "name": "memory_opportunity_snooze",
+        "description": "延后一个机会到指定时间。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "opportunity_id": {"type": "integer", "description": "Opportunity ID to snooze"},
+                "snooze_until": {"type": "string", "description": "Snooze until (ISO format datetime)"},
+            },
+            "required": ["opportunity_id", "snooze_until"],
+        },
+    },
+    {
+        "name": "memory_opportunity_accept",
+        "description": "接受一个机会，开始追踪其执行。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "opportunity_id": {"type": "integer", "description": "Opportunity ID to accept"},
+            },
+            "required": ["opportunity_id"],
+        },
+    },
+    {
+        "name": "memory_opportunity_complete",
+        "description": "将一个机会标记为已完成。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "opportunity_id": {"type": "integer", "description": "Opportunity ID to complete"},
+            },
+            "required": ["opportunity_id"],
+        },
+    },
+    {
+        "name": "memory_opportunity_action_plan",
+        "description": "为接受的机会规划具体执行动作。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "opportunity_id": {"type": "integer", "description": "Opportunity ID"},
+            },
+            "required": ["opportunity_id"],
+        },
+    },
+    {
+        "name": "memory_opportunity_action_list",
+        "description": "列出已规划的执行动作。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "opportunity_id": {"type": "integer", "description": "Filter by opportunity ID"},
+            },
+        },
+    },
+    {
+        "name": "memory_opportunity_action_confirm",
+        "description": "确认一个规划好的动作，准备执行。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action_id": {"type": "integer", "description": "Action ID to confirm"},
+            },
+            "required": ["action_id"],
+        },
+    },
+    {
+        "name": "memory_opportunity_action_execute",
+        "description": "执行一个已确认的动作。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action_id": {"type": "integer", "description": "Action ID to execute"},
+                "confirm": {"type": "boolean", "description": "Skip confirmation prompt", "default": False},
+            },
+            "required": ["action_id"],
+        },
+    },
+    {
+        "name": "memory_opportunity_action_cancel",
+        "description": "取消一个规划好的动作。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action_id": {"type": "integer", "description": "Action ID to cancel"},
+            },
+            "required": ["action_id"],
+        },
+    },
+
+    # --- Persona Management ---
+    {
         "name": "memory_persona_list",
-        "description": "List available personas (AI companion, life manager, intern, custom).",
-        "inputSchema": {"type": "object", "properties": {}},
+        "description": "列出所有可用人设（AI伴侣、生活管家、实习生及自定义人设）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "include_inactive": {"type": "boolean", "description": "Include inactive personas"},
+            },
+        },
+    },
+    {
+        "name": "memory_persona_get",
+        "description": "获取指定人设的详细信息：风格、策略、检索配置等。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "persona_key": {"type": "string", "description": "Persona key to get details for"},
+            },
+            "required": ["persona_key"],
+        },
     },
     {
         "name": "memory_persona_set",
-        "description": "Set the active persona for memory injection and behavior.",
+        "description": "设置当前会话或默认人设。影响记忆注入和行为风格。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "persona_key": {"type": "string", "description": "Persona key: ai_companion, life_manager, intern, or custom"},
                 "persona_scope": {"type": "string", "enum": ["default", "session"], "default": "default"},
+                "default": {"type": "boolean", "description": "Set as default persona"},
+                "session_id": {"type": "string", "description": "Session ID for session-scoped setting"},
             },
             "required": ["persona_key"],
         },
     },
     {
         "name": "memory_persona_style",
-        "description": "Customize persona style: tone, verbosity, initiative, user address.",
+        "description": "自定义人设风格：语气、详细程度、主动性、称呼方式。",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "persona_key": {"type": "string"},
-                "tone": {"type": "string"},
+                "persona_key": {"type": "string", "description": "Persona key to customize"},
+                "tone": {"type": "string", "description": "Tone: neutral, warm, professional, playful, etc."},
                 "verbosity": {"type": "string", "enum": ["concise", "medium", "verbose"]},
                 "initiative": {"type": "string", "enum": ["gentle", "moderate", "action_oriented"]},
-                "user_address": {"type": "string", "description": "How the persona addresses you"},
+                "user_address": {"type": "string", "description": "How the persona addresses you (e.g., 小马, buddy)"},
             },
             "required": ["persona_key"],
         },
     },
     {
-        "name": "memory_stats",
-        "description": "Get memory statistics: total facts, categories, trust scores.",
-        "inputSchema": {"type": "object", "properties": {}},
+        "name": "memory_persona_preview",
+        "description": "预览人设注入效果：显示该人设激活后的 system prompt 片段。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "persona_key": {"type": "string", "description": "Persona key to preview"},
+                "limit": {"type": "integer", "default": 8, "description": "Max baseline memories to include"},
+            },
+            "required": ["persona_key"],
+        },
+    },
+    {
+        "name": "memory_persona_reset",
+        "description": "将人设重置为出厂默认配置。仅重置风格覆盖，不删除人设本身。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "persona_key": {"type": "string", "description": "Persona key to reset"},
+            },
+            "required": ["persona_key"],
+        },
+    },
+    {
+        "name": "memory_persona_create",
+        "description": "创建自定义人设：定义名称、描述、系统提示和默认风格。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "persona_key": {"type": "string", "description": "Unique key: lowercase letters, digits, underscores"},
+                "display_name": {"type": "string", "description": "Human-readable display name"},
+                "description": {"type": "string", "description": "Persona description"},
+                "base_prompt": {"type": "string", "description": "Base system prompt for the persona"},
+                "tone": {"type": "string", "default": "neutral"},
+                "verbosity": {"type": "string", "enum": ["concise", "medium", "verbose"], "default": "medium"},
+                "initiative": {"type": "string", "enum": ["gentle", "moderate", "action_oriented"], "default": "moderate"},
+            },
+            "required": ["persona_key", "display_name"],
+        },
+    },
+    {
+        "name": "memory_persona_delete",
+        "description": "删除自定义人设。内置人设不可删除。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "persona_key": {"type": "string", "description": "Persona key to delete"},
+            },
+            "required": ["persona_key"],
+        },
+    },
+    {
+        "name": "memory_persona_status",
+        "description": "显示当前人设激活状态：哪个是默认人设、当前会话人设等。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+        },
+    },
+
+    # --- Train Management ---
+    {
+        "name": "memory_train_scan",
+        "description": "扫描文件路径提取候选记忆。支持日记、笔记、聊天等多种模式。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "File or directory to scan"},
+                "mode": {"type": "string", "enum": ["auto", "diary", "notes", "project", "chat", "mixed"], "default": "auto"},
+                "dry_run": {"type": "boolean", "default": True, "description": "Dry run without writing"},
+                "since": {"type": "string", "description": "Only scan files after this date"},
+                "until": {"type": "string", "description": "Only scan files before this date"},
+                "max_files": {"type": "integer", "default": 0, "description": "Max files to scan"},
+                "use_llm": {"type": "boolean", "default": False, "description": "Use LLM for extraction"},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "memory_train_report",
+        "description": "显示训练运行的详细报告：候选数、匹配度、决策分布。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string", "description": "Run ID to report on"},
+            },
+            "required": ["run_id"],
+        },
+    },
+    {
+        "name": "memory_train_apply",
+        "description": "应用训练运行的写入：将批准的候选写入记忆系统。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string", "description": "Run ID to apply"},
+                "include_review": {"type": "boolean", "description": "Include needs_review candidates"},
+                "approved_only": {"type": "boolean", "description": "Only apply approved/edited candidates"},
+            },
+            "required": ["run_id"],
+        },
+    },
+    {
+        "name": "memory_train_rollback",
+        "description": "回滚训练运行的写入：撤销该次训练的所有写入。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string", "description": "Run ID to rollback"},
+            },
+            "required": ["run_id"],
+        },
+    },
+    {
+        "name": "memory_train_status",
+        "description": "显示训练运行状态：当前阶段、进度、候选数。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string", "description": "Run ID to check status"},
+            },
+            "required": ["run_id"],
+        },
+    },
+    {
+        "name": "memory_train_list",
+        "description": "列出所有训练运行记录。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "default": 10, "description": "Max results"},
+            },
+        },
+    },
+    {
+        "name": "memory_train_candidates",
+        "description": "列出训练运行的候选记忆。支持按状态过滤和分页。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string", "description": "Run ID"},
+                "status": {"type": "string", "enum": ["planned", "needs_review", "approved", "rejected", "edited", "applied", "skipped"], "description": "Filter by status"},
+                "limit": {"type": "integer", "default": 50},
+                "offset": {"type": "integer", "default": 0},
+            },
+            "required": ["run_id"],
+        },
+    },
+    {
+        "name": "memory_train_candidate_approve",
+        "description": "批准一个候选记忆，允许其被应用到记忆系统。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "candidate_id": {"type": "integer", "description": "Candidate ID to approve"},
+                "reason": {"type": "string", "description": "Reason for approval"},
+            },
+            "required": ["candidate_id"],
+        },
+    },
+    {
+        "name": "memory_train_candidate_reject",
+        "description": "拒绝一个候选记忆。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "candidate_id": {"type": "integer", "description": "Candidate ID to reject"},
+                "reason": {"type": "string", "description": "Reason for rejection"},
+            },
+            "required": ["candidate_id"],
+        },
+    },
+    {
+        "name": "memory_train_candidate_edit",
+        "description": "编辑候选记忆的内容或分类后再批准。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "candidate_id": {"type": "integer", "description": "Candidate ID to edit"},
+                "category_code": {"type": "string", "description": "New category code"},
+                "content_zh": {"type": "string", "description": "New Chinese content"},
+                "content_en": {"type": "string", "description": "New English content"},
+                "reason": {"type": "string", "description": "Reason for edit"},
+            },
+            "required": ["candidate_id"],
+        },
+    },
+    {
+        "name": "memory_train_candidate_reset",
+        "description": "重置候选决策回 planned 状态。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "candidate_id": {"type": "integer", "description": "Candidate ID to reset"},
+            },
+            "required": ["candidate_id"],
+        },
+    },
+
+    # --- System Diagnostics ---
+    {
+        "name": "memory_system_status",
+        "description": "显示完整的系统诊断状态：嵌入向量、LLM提取、机会发现、FTS搜索、人设激活状态，以及如何启用各项功能。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+        },
+    },
+    {
+        "name": "memory_help",
+        "description": "显示所有可用命令的分类帮助信息和使用指南。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+        },
     },
 ]
 
+
+# ============================================================================
+# Handler Registry
+# ============================================================================
+
+
 HANDLERS = {
+    # Memory CRUD
     "memory_list": _handle_list,
     "memory_add": _handle_add,
     "memory_search": _handle_search,
+    "memory_stats": _handle_stats,
+    "memory_update": _handle_update,
+    "memory_remove": _handle_remove,
+    "memory_suggest": _handle_suggest,
+    "memory_evolve": _handle_evolve,
+    # Person
+    "memory_person_add": _handle_person_add,
+    "memory_person_list": _handle_person_list,
+    "memory_person_show": _handle_person_show,
+    # Opportunity
+    "memory_opportunity_list": _handle_opportunity_list,
+    "memory_opportunity_scan": _handle_opportunity_scan,
+    "memory_opportunity_dismiss": _handle_opportunity_dismiss,
+    "memory_opportunity_snooze": _handle_opportunity_snooze,
+    "memory_opportunity_accept": _handle_opportunity_accept,
+    "memory_opportunity_complete": _handle_opportunity_complete,
+    "memory_opportunity_action_plan": _handle_opportunity_action_plan,
+    "memory_opportunity_action_list": _handle_opportunity_action_list,
+    "memory_opportunity_action_confirm": _handle_opportunity_action_confirm,
+    "memory_opportunity_action_execute": _handle_opportunity_action_execute,
+    "memory_opportunity_action_cancel": _handle_opportunity_action_cancel,
+    # Persona
     "memory_persona_list": _handle_persona_list,
+    "memory_persona_get": _handle_persona_get,
     "memory_persona_set": _handle_persona_set,
     "memory_persona_style": _handle_persona_style,
-    "memory_stats": _handle_stats,
+    "memory_persona_preview": _handle_persona_preview,
+    "memory_persona_reset": _handle_persona_reset,
+    "memory_persona_create": _handle_persona_create,
+    "memory_persona_delete": _handle_persona_delete,
+    "memory_persona_status": _handle_persona_status,
+    # Train
+    "memory_train_scan": _handle_train_scan,
+    "memory_train_report": _handle_train_report,
+    "memory_train_apply": _handle_train_apply,
+    "memory_train_rollback": _handle_train_rollback,
+    "memory_train_status": _handle_train_status,
+    "memory_train_list": _handle_train_list,
+    "memory_train_candidates": _handle_train_candidates,
+    "memory_train_candidate_approve": _handle_train_candidate_approve,
+    "memory_train_candidate_reject": _handle_train_candidate_reject,
+    "memory_train_candidate_edit": _handle_train_candidate_edit,
+    "memory_train_candidate_reset": _handle_train_candidate_reset,
+    # System
+    "memory_system_status": _handle_system_status,
+    "memory_help": _handle_help,
 }
 
 
-def _handle_stats(args: dict) -> str:
-    prov = _get_provider()
-    return prov.handle_tool_call("personal_assistant", {
-        "action": "stats",
-        "locale": args.get("locale", "en"),
-    })
+# ============================================================================
+# MCP JSON-RPC Server
+# ============================================================================
 
 
 def _run_stdio_server() -> None:

@@ -367,12 +367,10 @@ class TestProviderStatsFromRepositories:
 
 
 class TestProviderNoLegacyDependencies:
-    """Provider does not depend on deprecated SQLiteStore/UserProfile."""
+    """Provider uses repositories pattern exclusively (sqlite_store removed)."""
 
-    def test_provider_does_not_use_sqlite_store(self, provider):
-        """Provider operations do not call SQLiteStore."""
-        # This is tested by verifying all operations work via repositories
-        # and no _store.save() calls are made
+    def test_provider_uses_repositories_not_legacy_store(self, provider):
+        """Provider operations work entirely via repositories."""
 
         # Add a fact
         result = provider.handle_tool_call("memory", {

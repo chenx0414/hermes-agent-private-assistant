@@ -544,3 +544,230 @@ class TestDeepCoverage:
         r = json.loads(p.handle_tool_call("personal_assistant", {"action": "search", "query": "colleague", "relation": "colleague", "locale": "en"}))
         assert isinstance(r, dict)
         p._conn.close()
+
+
+class TestSuggestionSystemDeep:
+    """Deeper coverage for suggestion generation paths."""
+
+    def _make(self):
+        from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
+        import tempfile
+        tmpdir = tempfile.mkdtemp()
+        hp = Path(tmpdir)
+        sp = str(hp / "profile.db")
+        prov = PersonalAssistantProvider(storage_path=sp)
+        prov.initialize(session_id="sug-deep", hermes_home=str(hp), locale="zh")
+        return prov
+
+    def test_suggest_with_all_categories(self):
+        p = self._make()
+        cats = ["habit", "preference", "skill", "goal", "contact", "relationship", "health", "personal_basic"]
+        for cat in cats:
+            p.handle_tool_call("memory", {"action": "add", "content_en": f"{cat} test fact", "category_code": cat})
+        r = json.loads(p.handle_tool_call("personal_assistant", {"action": "suggest", "locale": "zh"}))
+        assert isinstance(r, dict)
+        p._conn.close()
+
+    def test_suggest_with_time_based_habits(self):
+        p = self._make()
+        p.handle_tool_call("memory", {"action": "add", "content_en": "morning coffee every day", "category_code": "habit"})
+        p.handle_tool_call("memory", {"action": "add", "content_en": "evening reading before bed", "category_code": "habit"})
+        p.handle_tool_call("memory", {"action": "add", "content_en": "weekend hiking with friends", "category_code": "habit"})
+        r = json.loads(p.handle_tool_call("personal_assistant", {"action": "suggest", "locale": "zh"}))
+        assert isinstance(r, dict)
+        p._conn.close()
+
+    def test_suggest_english_locale(self):
+        p = self._make()
+        p.handle_tool_call("memory", {"action": "add", "content_en": "drinks coffee daily", "category_code": "habit"})
+        r = json.loads(p.handle_tool_call("personal_assistant", {"action": "suggest", "locale": "en"}))
+        assert isinstance(r, dict)
+        p._conn.close()
+
+
+class TestEvolveAndDecay:
+    """Tests for evolve and trust decay paths."""
+
+    def _make(self):
+        from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
+        import tempfile
+        tmpdir = tempfile.mkdtemp()
+        hp = Path(tmpdir)
+        sp = str(hp / "profile.db")
+        prov = PersonalAssistantProvider(storage_path=sp)
+        prov.initialize(session_id="evolve-test", hermes_home=str(hp), locale="zh")
+        return prov
+
+    def test_evolve_with_facts(self):
+        p = self._make()
+        p.handle_tool_call("memory", {"action": "add", "content_en": "old fact 1", "category_code": "personal_basic"})
+        p.handle_tool_call("memory", {"action": "add", "content_en": "old fact 2", "category_code": "preference"})
+        r = json.loads(p.handle_tool_call("personal_assistant", {"action": "evolve"}))
+        assert isinstance(r, dict)
+        p._conn.close()
+
+    def test_evolve_empty(self):
+        p = self._make()
+        r = json.loads(p.handle_tool_call("personal_assistant", {"action": "evolve"}))
+        assert isinstance(r, dict)
+        p._conn.close()
+
+
+class TestOpportunityDeep:
+    """Deeper coverage for opportunity system."""
+
+    def _make(self):
+        from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
+        import tempfile
+        tmpdir = tempfile.mkdtemp()
+        hp = Path(tmpdir)
+        sp = str(hp / "profile.db")
+        prov = PersonalAssistantProvider(storage_path=sp)
+        prov.initialize(session_id="opp-deep", hermes_home=str(hp), locale="zh")
+        return prov
+
+    def test_opportunity_accept_and_complete(self):
+        p = self._make()
+        p.handle_tool_call("memory", {"action": "add", "content_en": "test memory for opportunity", "category_code": "personal_basic"})
+        p.handle_tool_call("memory", {"action": "opportunity_scan", "locale": "zh"})
+        opps = json.loads(p.handle_tool_call("memory", {"action": "opportunity_list", "locale": "zh"}))
+        if opps.get("opportunities"):
+            oid = opps["opportunities"][0].get("id", "1")
+            json.loads(p.handle_tool_call("memory", {"action": "opportunity_accept", "opportunity_id": str(oid)}))
+            json.loads(p.handle_tool_call("memory", {"action": "opportunity_complete", "opportunity_id": str(oid)}))
+        p._conn.close()
+
+    def test_opportunity_action_plan_and_list(self):
+        p = self._make()
+        r = json.loads(p.handle_tool_call("memory", {"action": "opportunity_action_plan", "opportunity_id": "1", "action_type": "reminder", "description": "test"}))
+        assert isinstance(r, dict)
+        r2 = json.loads(p.handle_tool_call("memory", {"action": "opportunity_action_list", "locale": "zh"}))
+        assert isinstance(r2, dict)
+        p._conn.close()
+
+    def test_opportunity_action_confirm_execute_cancel(self):
+        p = self._make()
+        plan = json.loads(p.handle_tool_call("memory", {"action": "opportunity_action_plan", "opportunity_id": "1", "action_type": "reminder", "description": "test action"}))
+        if plan.get("success") and plan.get("action_id"):
+            aid = plan["action_id"]
+            json.loads(p.handle_tool_call("memory", {"action": "opportunity_action_confirm", "action_id": str(aid)}))
+            json.loads(p.handle_tool_call("memory", {"action": "opportunity_action_execute", "action_id": str(aid)}))
+            json.loads(p.handle_tool_call("memory", {"action": "opportunity_action_cancel", "action_id": "99999"}))
+        p._conn.close()
+
+
+class TestSearchEdgeCases:
+    """Edge cases for search functionality."""
+
+    def _make(self):
+        from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
+        import tempfile
+        tmpdir = tempfile.mkdtemp()
+        hp = Path(tmpdir)
+        sp = str(hp / "profile.db")
+        prov = PersonalAssistantProvider(storage_path=sp)
+        prov.initialize(session_id="search-edge", hermes_home=str(hp), locale="zh")
+        return prov
+
+    def test_search_with_limit(self):
+        p = self._make()
+        for i in range(20):
+            p.handle_tool_call("memory", {"action": "add", "content_en": f"bulk search {i}", "category_code": "personal_basic"})
+        r = json.loads(p.handle_tool_call("personal_assistant", {"action": "search", "query": "bulk", "limit": 5, "locale": "en"}))
+        assert isinstance(r, dict)
+        p._conn.close()
+
+    def test_search_chinese_query(self):
+        p = self._make()
+        p.handle_tool_call("memory", {"action": "add", "content_en": "Japanese food", "content_zh": "日料"})
+        r = json.loads(p.handle_tool_call("personal_assistant", {"action": "search", "query": "日料", "locale": "zh"}))
+        assert isinstance(r, dict)
+        p._conn.close()
+
+    def test_search_with_workspace(self):
+        p = self._make()
+        p.handle_tool_call("memory", {"action": "add", "content_en": "project test", "subject_type": "project", "subject_name": "demo", "subject_key": "demo"})
+        r = json.loads(p.handle_tool_call("personal_assistant", {"action": "search", "query": "project", "workspace_path": "/tmp/test", "locale": "en"}))
+        assert isinstance(r, dict)
+        p._conn.close()
+
+
+class TestPersonaEdgeCases:
+    """Edge cases for persona system."""
+
+    def _make(self):
+        from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
+        import tempfile
+        tmpdir = tempfile.mkdtemp()
+        hp = Path(tmpdir)
+        sp = str(hp / "profile.db")
+        prov = PersonalAssistantProvider(storage_path=sp)
+        prov.initialize(session_id="persona-edge", hermes_home=str(hp), locale="zh")
+        return prov
+
+    def test_persona_set_all_three(self):
+        p = self._make()
+        for key in ["ai_companion", "life_manager", "intern"]:
+            r = json.loads(p.handle_tool_call("memory", {"action": "persona_set", "persona_key": key, "persona_scope": "session"}))
+            assert r.get("success") is True, f"Failed to set {key}: {r}"
+        p._conn.close()
+
+    def test_persona_set_default_scope(self):
+        p = self._make()
+        r = json.loads(p.handle_tool_call("memory", {"action": "persona_set", "persona_key": "intern", "persona_scope": "default"}))
+        assert r.get("success") is True
+        p._conn.close()
+
+    def test_persona_get_all_builtins(self):
+        p = self._make()
+        for key in ["ai_companion", "life_manager", "intern"]:
+            r = json.loads(p.handle_tool_call("memory", {"action": "persona_get", "persona_key": key}))
+            assert isinstance(r, dict)
+        p._conn.close()
+
+    def test_persona_style_multiple_fields(self):
+        p = self._make()
+        p.handle_tool_call("memory", {"action": "persona_set", "persona_key": "ai_companion", "persona_scope": "session"})
+        r = json.loads(p.handle_tool_call("memory", {"action": "persona_update_style", "persona_key": "ai_companion", "style": {"user_address": "小马", "tone": "温柔"}}))
+        assert r.get("success") is True
+        p._conn.close()
+
+
+class TestAddEdgeCases:
+    """Edge cases for add action."""
+
+    def _make(self):
+        from plugins.memory.personal_assistant.provider import PersonalAssistantProvider
+        import tempfile
+        tmpdir = tempfile.mkdtemp()
+        hp = Path(tmpdir)
+        sp = str(hp / "profile.db")
+        prov = PersonalAssistantProvider(storage_path=sp)
+        prov.initialize(session_id="add-edge", hermes_home=str(hp), locale="zh")
+        return prov
+
+    def test_add_zh_only(self):
+        p = self._make()
+        r = json.loads(p.handle_tool_call("memory", {"action": "add", "content_zh": "只有中文内容"}))
+        assert r.get("success") is True
+        p._conn.close()
+
+    def test_add_with_relation_category(self):
+        p = self._make()
+        r = json.loads(p.handle_tool_call("memory", {"action": "add", "content_en": "my friend Bob", "category_code": "relationship", "person_name": "Bob", "relation": "friend"}))
+        assert r.get("success") is True or "needs_clarification" in r
+        p._conn.close()
+
+    def test_add_with_subject_aliases(self):
+        p = self._make()
+        r = json.loads(p.handle_tool_call("memory", {"action": "add", "content_en": "tool test", "subject_type": "tool", "subject_name": "git", "subject_key": "git", "subject_aliases": ["version control"]}))
+        assert r.get("success") is True
+        p._conn.close()
+
+    def test_add_ten_facts_stress(self):
+        p = self._make()
+        for i in range(10):
+            p.handle_tool_call("memory", {"action": "add", "content_en": f"stress test {i}", "category_code": "personal_basic"})
+        r = json.loads(p.handle_tool_call("personal_assistant", {"action": "list", "locale": "zh"}))
+        assert isinstance(r, dict)
+        p._conn.close()

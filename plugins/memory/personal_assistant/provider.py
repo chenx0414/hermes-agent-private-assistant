@@ -115,6 +115,8 @@ class PersonalAssistantProvider(MemoryProvider):
         self._llm_extractor: Any = None
         # Conversation log (ground truth archive)
         self._conv_log_enabled: bool = False
+        # Extracted services
+        self._diagnostic_service: Any = None
 
     @property
     def name(self) -> str:
@@ -189,6 +191,23 @@ class PersonalAssistantProvider(MemoryProvider):
                 "PersonalAssistantProvider initialized at %s (locale: %s)",
                 storage_path,
                 self._locale,
+            )
+
+            # Initialize extracted services
+            from .services.diagnostic_service import DiagnosticService
+            self._diagnostic_service = DiagnosticService(
+                conn=self._conn,
+                embedding_config=getattr(self, "_embedding_config", None),
+                embedding_provider=getattr(self, "_embedding_provider", None),
+                semantic_index=self._semantic_index,
+                llm_client=getattr(self, "_llm_client", None),
+                opportunity_engine=getattr(self, "_opportunity_engine", None),
+                search_index=self._search_index,
+                injection_manager=self._injection_manager,
+                get_default_user_id=self._get_default_user_id,
+                resolve_persona_weights=self._resolve_persona_injection_weights,
+                session_id=session_id,
+                turn_count=self._turn_count,
             )
 
     def _init_repositories(self, storage_path: Path) -> None:
@@ -1765,49 +1784,11 @@ class PersonalAssistantProvider(MemoryProvider):
         """
         if not self._initialized:
             return {"success": False, "error": "provider_not_initialized"}
-        if not query or not query.strip():
-            return {"success": False, "error": "query_required"}
-        if self._injection_manager is None:
-            return {"success": False, "error": "injection_manager_unavailable"}
-
-        sid = session_id or self._session_id or "diagnose"
-        diagnose_sid = f"{sid}:diagnose"
-
-        persona_weights = self._resolve_persona_injection_weights(sid)
-        if persona_weights is not None:
-            self._injection_manager.configure_for_persona(
-                category_weights=persona_weights["category_weights"],
-                subject_kind_weights=persona_weights["subject_kind_weights"],
-                dynamic_limit=persona_weights["dynamic_limit"],
+        if self._diagnostic_service is not None:
+            return self._diagnostic_service.diagnose_query(
+                query, session_id=session_id, locale=locale
             )
-
-        decision = self._injection_manager.decide(
-            query=query,
-            session_id=diagnose_sid,
-            locale=locale,
-            turn_number=self._turn_count,
-        )
-
-        resolution = decision.resolution
-        results = list(decision.results or ())
-        from .experience_eval import build_diagnosis_recommendations
-
-        return {
-            "success": True,
-            "query": query,
-            "should_inject": decision.should_inject,
-            "reason": decision.reason,
-            "context": decision.context,
-            "context_char_count": len(decision.context or ""),
-            "resolution": _diagnostic_dataclass_to_dict(resolution),
-            "result_count": len(results),
-            "results": [_diagnostic_result_to_dict(r) for r in results],
-            "persona": persona_weights.get("persona_key") if persona_weights else None,
-            "recommendations": build_diagnosis_recommendations(
-                decision.reason,
-                should_inject=decision.should_inject,
-            ),
-        }
+        return {"success": False, "error": "diagnostic_service_unavailable"}
 
     def _generate_suggestions(self, query: str) -> str:
         """Generate proactive suggestions based on user profile and query context."""
@@ -4932,367 +4913,38 @@ class PersonalAssistantProvider(MemoryProvider):
     # =========================================================================
 
     def get_embedding_status(self) -> dict:
-        """Get comprehensive embedding/vector search status.
-
-        Returns a clear, structured report on whether vector search is enabled,
-        which provider is active, and how to enable/configure it.
-        """
-        import os
-
-        status = {
-            "success": True,
-            "enabled": False,
-            "provider_name": "disabled",
-            "provider_available": False,
-            "model": "",
-            "dimension": None,
-            "semantic_index_exists": False,
-            "semantic_index_count": 0,
-            "min_similarity": 0.35,
-            "sync_on_write": False,
-            "environment": {},
-            "how_to_enable": "",
-        }
-
-        env_enabled = os.environ.get("HERMES_EMBEDDING_ENABLED", "true").lower()
-        env_provider = os.environ.get("HERMES_EMBEDDING_PROVIDER", "fake")
-        env_model = os.environ.get("HERMES_EMBEDDING_MODEL", "")
-        env_base_url = os.environ.get("HERMES_EMBEDDING_BASE_URL", "")
-        env_api_key_env = os.environ.get("HERMES_EMBEDDING_API_KEY_ENV", "")
-
-        status["environment"] = {
-            "HERMES_EMBEDDING_ENABLED": env_enabled,
-            "HERMES_EMBEDDING_PROVIDER": env_provider,
-            "HERMES_EMBEDDING_MODEL": env_model or "(using default)",
-            "HERMES_EMBEDDING_BASE_URL": env_base_url or "(not set)",
-            "HERMES_EMBEDDING_API_KEY_ENV": "***" if env_api_key_env else "(not set)",
-        }
-
-        embedding_config = getattr(self, "_embedding_config", None)
-        if embedding_config:
-            status["enabled"] = embedding_config.enabled
-            status["provider_name"] = embedding_config.provider
-            status["model"] = embedding_config.model
-            status["dimension"] = embedding_config.dim
-            status["min_similarity"] = embedding_config.min_similarity
-            status["sync_on_write"] = embedding_config.sync_on_write
-
-        embedding_provider = getattr(self, "_embedding_provider", None)
-        if embedding_provider:
-            status["provider_available"] = embedding_provider.is_available()
-            status["provider_name"] = getattr(embedding_provider, "name", status["provider_name"])
-            status["model"] = getattr(embedding_provider, "model", status["model"])
-
-        semantic_index = getattr(self, "_semantic_index", None)
-        if semantic_index:
-            status["semantic_index_exists"] = True
-            try:
-                stats = semantic_index.get_stats()
-                status["semantic_index_count"] = stats.get("embedding_count", 0)
-            except Exception:
-                pass
-
-        if status["enabled"] and status["provider_available"]:
-            status["summary"] = (
-                f"嵌入向量已启用，当前提供商: {status['provider_name']}，"
-                f"模型: {status['model']}，已索引 {status['semantic_index_count']} 条记忆。"
-            )
-        elif status["enabled"] and not status["provider_available"]:
-            status["summary"] = (
-                f"嵌入向量已启用但提供商不可用。当前提供商: {status['provider_name']}。"
-                f"请检查 API 密钥和网络连接。"
-            )
-        else:
-            status["summary"] = "嵌入向量未启用。语义搜索和向量召回功能不可用。"
-
-        status["how_to_enable"] = (
-            "设置环境变量 HERMES_EMBEDDING_ENABLED=true 并配置提供商。\n"
-            "选项 1 (测试): HERMES_EMBEDDING_PROVIDER=fake (使用关键词模拟向量)\n"
-            "选项 2 (生产): HERMES_EMBEDDING_PROVIDER=openai_compatible\n"
-            "               HERMES_EMBEDDING_BASE_URL=https://api.example.com\n"
-            "               HERMES_EMBEDDING_API_KEY_ENV=EMBEDDING_API_KEY\n"
-            "               EMBEDDING_API_KEY=your-key\n"
-            "               HERMES_EMBEDDING_MODEL=text-embedding-3-small"
-        )
-
-        return status
+        """Get comprehensive embedding/vector search status."""
+        if self._diagnostic_service is not None:
+            return self._diagnostic_service.get_embedding_status()
+        return {"success": False, "error": "diagnostic_service_unavailable"}
 
     def get_llm_status(self) -> dict:
         """Get comprehensive LLM semantic extractor status."""
-        import os
-
-        status = {
-            "success": True,
-            "enabled": False,
-            "provider": "none",
-            "model": "",
-            "client_available": False,
-            "client_type": "",
-            "environment": {},
-            "how_to_enable": "",
-        }
-
-        env_provider = os.environ.get("LLM_PROVIDER", "none")
-        env_model = os.environ.get("LLM_MODEL", "")
-        minimax_key = os.environ.get("MINIMAX_API_KEY", "")
-        deepseek_key = os.environ.get("DEEPSEEK_API_KEY", "")
-        env_base_url = os.environ.get("LLM_BASE_URL", "")
-
-        status["environment"] = {
-            "LLM_PROVIDER": env_provider or "(not set)",
-            "LLM_MODEL": env_model or "(using default)",
-            "LLM_BASE_URL": env_base_url or "(using default)",
-            "MINIMAX_API_KEY": "*** (set)" if minimax_key else "(not set)",
-            "DEEPSEEK_API_KEY": "*** (set)" if deepseek_key else "(not set)",
-        }
-
-        status["provider"] = env_provider
-        llm_client = getattr(self, "_llm_client", None)
-        if llm_client:
-            status["enabled"] = True
-            status["client_available"] = llm_client.is_available()
-            status["client_type"] = type(llm_client).__name__
-            if hasattr(llm_client, "_model"):
-                status["model"] = llm_client._model
-            elif hasattr(llm_client, "model"):
-                status["model"] = llm_client.model
-
-        if status["enabled"] and status["client_available"]:
-            status["summary"] = (
-                f"LLM 语义提取已启用，提供商: {env_provider}，"
-                f"模型: {status['model']}。"
-            )
-        elif status["enabled"] and not status["client_available"]:
-            status["summary"] = (
-                f"LLM 提供商 '{env_provider}' 已配置但不可用。"
-                f"将降级使用正则提取。"
-            )
-        else:
-            status["summary"] = "LLM 语义提取未启用。将使用正则表达式提取。"
-
-        status["how_to_enable"] = (
-            "设置 LLM_PROVIDER 环境变量:\n"
-            "  LLM_PROVIDER=minimax  (需要 MINIMAX_API_KEY)\n"
-            "  LLM_PROVIDER=deepseek (需要 DEEPSEEK_API_KEY)\n"
-            "  LLM_PROVIDER=ollama   (需要本地 Ollama 服务)\n"
-            "可选: LLM_MODEL 覆盖默认模型, LLM_BASE_URL 覆盖默认地址"
-        )
-
-        return status
+        if self._diagnostic_service is not None:
+            return self._diagnostic_service.get_llm_status()
+        return {"success": False, "error": "diagnostic_service_unavailable"}
 
     def get_opportunity_status(self) -> dict:
         """Get comprehensive opportunity discovery system status."""
-        status = {
-            "success": True,
-            "system_enabled": False,
-            "active_opportunity_count": 0,
-            "total_opportunity_count": 0,
-            "active_opportunities": [],
-            "trigger_conditions": {},
-            "last_scan_info": {},
-        }
-
-        if self._opportunity_engine is None:
-            status["summary"] = "机会发现系统未初始化。"
-            status["system_enabled"] = False
-            return status
-
-        status["system_enabled"] = True
-
-        try:
-            cursor = self._conn.execute(
-                """
-                SELECT id, opportunity_type, title, score, status, created_at
-                FROM opportunities
-                WHERE owner_user_id = ?
-                ORDER BY created_at DESC
-                """,
-                (self._get_default_user_id(),)
-            )
-            all_rows = [dict(row) for row in cursor.fetchall()]
-            status["total_opportunity_count"] = len(all_rows)
-            active = [r for r in all_rows if r.get("status") in ("active", "pending", "accepted")]
-            status["active_opportunity_count"] = len(active)
-            status["active_opportunities"] = [
-                {
-                    "id": r["id"],
-                    "type": r.get("opportunity_type", ""),
-                    "title": r.get("title", ""),
-                    "score": r.get("score", 0),
-                    "status": r.get("status", ""),
-                    "created_at": str(r.get("created_at", "")),
-                }
-                for r in active[:5]
-            ]
-            if all_rows:
-                latest = all_rows[0]
-                status["last_scan_info"] = {
-                    "last_opportunity_created": str(latest.get("created_at", "")),
-                    "last_opportunity_type": latest.get("opportunity_type", ""),
-                    "last_opportunity_title": latest.get("title", ""),
-                }
-        except Exception:
-            pass
-
-        status["trigger_conditions"] = {
-            "automatic_triggers": [
-                {
-                    "trigger": "after_memory_add",
-                    "description": "每次添加新记忆后自动触发机会扫描",
-                    "frequency": "每次添加记忆时",
-                },
-                {
-                    "trigger": "after_memory_update",
-                    "description": "每次更新记忆后自动触发机会扫描",
-                    "frequency": "每次更新记忆时",
-                },
-            ],
-            "manual_triggers": [
-                {
-                    "trigger": "memory_opportunity_scan",
-                    "description": "手动触发全量扫描所有记忆",
-                    "frequency": "按需",
-                },
-            ],
-            "scoring": {
-                "explicit_threshold": 0.45,
-                "prefetch_threshold": 0.70,
-                "turn_start_threshold": 0.80,
-                "description": "评分阈值决定机会是否被推荐",
-            },
-            "throttling": {
-                "shown_cooldown_hours": 24,
-                "dismiss_throttle_count": 2,
-                "description": "已展示的机会24小时内不会重复推荐",
-            },
-        }
-
-        status["summary"] = (
-            f"机会发现系统已启用。共有 {status['active_opportunity_count']} 个活跃机会"
-            f"（总计 {status['total_opportunity_count']} 个）。"
-            f"系统在每次添加/更新记忆后自动触发扫描。"
-        )
-
-        status["how_to_use"] = (
-            "自动触发: 每次 add/update 记忆后自动扫描\n"
-            "手动扫描: 使用 memory_opportunity_scan 触发全量扫描\n"
-            "查看机会: 使用 memory_opportunity_list 查看活跃机会\n"
-            "接受机会: 使用 memory_opportunity_accept <id> 接受机会"
-        )
-
-        return status
+        if self._diagnostic_service is not None:
+            return self._diagnostic_service.get_opportunity_status()
+        return {"success": False, "error": "diagnostic_service_unavailable"}
 
     def get_fts_status(self) -> dict:
         """Get FTS5 search index status for diagnostics."""
-        from .search_index import build_fts_query, build_cjk_ngrams
-
-        search_index = getattr(self, "_search_index", None)
-        fts_available = search_index.is_available() if search_index and hasattr(search_index, "is_available") else False
-
-        doc_count = 0
-        try:
-            if fts_available:
-                cursor = self._conn.execute("SELECT COUNT(*) FROM memory_search_fts")
-                doc_count = cursor.fetchone()[0]
-        except Exception:
-            pass
-
-        test_query = "测试"
-        test_fts = build_fts_query(test_query)
-        test_ngrams = build_cjk_ngrams(test_query, min_n=1, max_n=4)
-
-        return {
-            "success": True,
-            "fts5_available": fts_available,
-            "indexed_documents": doc_count,
-            "tokenizer": "unicode61 + CJK n-gram (1-4 char)",
-            "cjk_ngram_config": {"min_n": 1, "max_n": 4, "description": "单字到四字 n-gram，支持短词匹配"},
-            "fallback_enabled": True,
-            "fallback_type": "SQL LIKE on summary and title",
-            "test_query": {"input": test_query, "fts_query": test_fts, "cjk_ngrams": test_ngrams},
-            "how_to_improve": (
-                "如需更好的中文分词效果，可安装 jieba: pip install jieba\n"
-                "当前使用 CJK n-gram (1-4 字) + LIKE 回退，满足大多数中文搜索需求。"
-            ),
-        }
+        if self._diagnostic_service is not None:
+            return self._diagnostic_service.get_fts_status()
+        return {"success": False, "error": "diagnostic_service_unavailable"}
 
     def _search_like_fallback(
         self, owner_user_id: int, query: str, locale: str, limit: int = 20
     ) -> list[dict]:
-        """LIKE-based search fallback when FTS5 returns no results.
-
-        Directly searches summary and title in current_memory_versions using SQL LIKE,
-        which is effective for Chinese substring matching when FTS5 n-gram fails.
-        """
-        try:
-            like_pattern = f"%{query}%"
-            cursor = self._conn.execute(
-                """
-                SELECT
-                    m.stream_id, m.version_id, m.owner_user_id,
-                    m.title, m.summary, m.value_json,
-                    m.recorded_at, m.valid_from,
-                    m.subject_person_id, m.related_person_id,
-                    m.category_id,
-                    sp.display_name AS subject_display_name,
-                    rp.display_name AS related_display_name,
-                    c.code AS category_code, c.name AS category_name
-                FROM current_memory_versions m
-                LEFT JOIN persons sp ON sp.id = m.subject_person_id
-                LEFT JOIN persons rp ON rp.id = m.related_person_id
-                JOIN memory_categories c ON c.id = m.category_id
-                WHERE m.owner_user_id = ?
-                  AND (m.summary LIKE ? OR m.title LIKE ?)
-                ORDER BY m.recorded_at DESC
-                LIMIT ?
-                """,
-                (owner_user_id, like_pattern, like_pattern, limit),
+        """LIKE-based search fallback when FTS5 returns no results."""
+        if self._diagnostic_service is not None:
+            return self._diagnostic_service.search_like_fallback(
+                owner_user_id, query, locale, limit
             )
-            rows = cursor.fetchall()
-            if not rows:
-                return []
-
-            facts = []
-            columns = [desc[0] for desc in cursor.description]
-            for row in rows:
-                r = dict(zip(columns, row))
-                value_dict = self._parse_value_json(r.get("value_json", "{}"))
-                content_raw = value_dict.get("content", "") if isinstance(value_dict, dict) else ""
-                if isinstance(content_raw, str):
-                    content_text = content_raw
-                elif isinstance(content_raw, dict):
-                    content_text = content_raw.get(locale) or content_raw.get("en", "")
-                else:
-                    content_text = ""
-                if not content_text:
-                    content_text = r.get("summary", "") or ""
-
-                facts.append({
-                    "id": str(r.get("version_id", "")),
-                    "stream_id": str(r.get("stream_id", "")),
-                    "version_id": str(r.get("version_id", "")),
-                    "category": r.get("category_name", "General"),
-                    "category_code": r.get("category_code", "general"),
-                    "content": content_text,
-                    "summary": r.get("summary", ""),
-                    "title": r.get("title", ""),
-                    "tags": [],
-                    "score": 0.1,
-                    "match_reasons": ["like_fallback"],
-                    "subject_person": {
-                        "id": r.get("subject_person_id", 0),
-                        "display_name": r.get("subject_display_name", ""),
-                        "is_primary": False,
-                    },
-                    "related_person": None,
-                    "valid_from": str(r.get("valid_from", "")),
-                    "recorded_at": str(r.get("recorded_at", "")),
-                    "is_current": True,
-                })
-
-            return facts
-        except Exception:
-            return []
+        return []
 
 
 def _profile_from_db(db_persona: dict) -> "PersonaProfile":

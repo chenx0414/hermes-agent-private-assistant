@@ -856,6 +856,41 @@ def _handle_memory_guide(args: dict) -> str:
     }, ensure_ascii=False)
 
 
+def _handle_dream_cycle(args: dict) -> str:
+    """Run the Dream Cycle nightly memory maintenance."""
+    import json as _json
+    prov = _get_provider()
+    conn = getattr(prov, "_conn", None)
+    if conn is None:
+        return _json.dumps({"success": False, "error": "database_not_initialized"})
+
+    from plugins.memory.personal_assistant.services.dream_cycle import DreamCycle
+
+    phases = args.get("phases", None)  # None = all phases
+    if isinstance(phases, str):
+        phases = [p.strip() for p in phases.split(",")]
+
+    dc = DreamCycle(conn=conn)
+    report = dc.run(phases=phases)
+
+    return _json.dumps({
+        "success": True,
+        "phases_run": report.phases_run,
+        "phases_skipped": report.phases_skipped,
+        "lint_issues": report.lint_issues,
+        "clusters_found": report.clusters_found,
+        "observations_generated": report.observations_generated,
+        "contradictions_found": report.contradictions_found,
+        "expired_count": report.expired_count,
+        "boosted_count": report.boosted_count,
+        "decayed_count": report.decayed_count,
+        "errors": report.errors,
+        "duration_seconds": report.duration_seconds,
+        "summary": report.summary("zh"),
+        "full_report": report.full_report("zh"),
+    }, ensure_ascii=False)
+
+
 def _handle_help(args: dict) -> str:
     """Return categorized help for all available MCP tools."""
     help_data = {
@@ -1576,6 +1611,19 @@ TOOLS = [
             "properties": {},
         },
     },
+    {
+        "name": "memory_dream_cycle",
+        "description": "运行 Dream Cycle 夜间记忆维护：检测问题、清理过期记忆、提升/衰减权重、聚类、检测矛盾、生成报告。可选指定阶段。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "phases": {
+                    "type": "string",
+                    "description": "要运行的阶段，逗号分隔。可选: lint, cluster, synthesize, pattern, contradiction, consolidate, expire, boost, decay, crosslink, report。不指定则运行全部。",
+                },
+            },
+        },
+    },
 ]
 
 
@@ -1643,6 +1691,8 @@ HANDLERS = {
     "memory_llm_status": _handle_llm_status,
     "memory_fts_status": _handle_fts_status,
     "memory_help": _handle_help,
+    # Dream Cycle
+    "memory_dream_cycle": _handle_dream_cycle,
 }
 
 

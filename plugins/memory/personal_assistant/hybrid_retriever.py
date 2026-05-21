@@ -68,13 +68,40 @@ class HybridRetriever:
     1. FTS5 full-text search (exact + substring matching)
     2. Vector semantic search (embedding similarity)
     3. Category-filtered baseline (persona-weighted)
+
+    Supports two construction patterns:
+    - New (preferred): pass search_index, semantic_index, and repositories directly
+    - Legacy: pass a provider reference (deprecated, backward-compatible)
     """
 
     def __init__(
         self,
-        provider: Any,  # PersonalAssistantProvider
+        provider: Any = None,
+        *,
+        search_index: Any = None,
+        semantic_index: Any = None,
+        semantic_index_available: bool = False,
+        stream_repo: Any = None,
+        version_repo: Any = None,
+        conn: Any = None,
     ) -> None:
-        self._provider = provider
+        # Support legacy provider-based construction
+        if provider is not None:
+            self._search_index = getattr(provider, "_search_index", None)
+            self._semantic_index = getattr(provider, "_semantic_index", None)
+            self._semantic_index_available = getattr(provider, "_semantic_index_available", False)
+            self._stream_repo = getattr(provider, "_stream_repo", None)
+            self._version_repo = getattr(provider, "_version_repo", None)
+            self._conn = getattr(provider, "_conn", None)
+            self._provider = provider  # Keep ref for _search_fts legacy path
+        else:
+            self._search_index = search_index
+            self._semantic_index = semantic_index
+            self._semantic_index_available = semantic_index_available
+            self._stream_repo = stream_repo
+            self._version_repo = version_repo
+            self._conn = conn
+            self._provider = None
 
     def search(
         self,
@@ -133,19 +160,59 @@ class HybridRetriever:
     def _search_fts(
         self, query: str, *, locale: str = "zh", limit: int = 20
     ) -> list[dict[str, Any]]:
-        """Search via FTS5 full-text index."""
-        try:
-            result_json = self._provider.handle_tool_call("personal_assistant", {
-                "action": "search",
-                "query": query,
-                "locale": locale,
-            })
-            import json
-            data = json.loads(result_json)
-            return data.get("facts", [])
-        except Exception as e:
-            logger.debug("FTS search failed: %s", e)
-            return []
+        """Search via FTS5 full-text index.
+
+        Uses search_index directly (new path) or falls back to provider
+        handle_tool_call (legacy path) for backward compatibility.
+        """
+        # New path: use search_index directly (no circular dep)
+        if self._search_index is not None and hasattr(self._search_index, "search"):
+            try:
+                results = self._search_index.search(query, limit=limit)
+                if results:
+                    return [
+                        {
+                            "id": str(getattr(r, "version_id", getattr(r, "id", ""))),
+                            "stream_id": str(getattr(r, "stream_id", "")),
+                            "version_id": str(getattr(r, "version_id", "")),
+                            "category": getattr(r, "category_name", ""),
+                            "category_code": getattr(r, "category_code", ""),
+                            "content": getattr(r, "summary", ""),
+                            "summary": getattr(r, "summary", ""),
+                            "title": getattr(r, "title", ""),
+                            "tags": [],
+                            "score": getattr(r, "score", 0.0),
+                            "match_reasons": list(getattr(r, "match_reasons", []) or []),
+                            "subject_person": {
+                                "id": getattr(r, "subject_person_id", 0),
+                                "display_name": getattr(r, "subject_display_name", ""),
+                                "is_primary": False,
+                            },
+                            "related_person": None,
+                            "valid_from": str(getattr(r, "valid_from", "")),
+                            "recorded_at": str(getattr(r, "recorded_at", "")),
+                            "is_current": True,
+                        }
+                        for r in results
+                    ]
+            except Exception as e:
+                logger.debug("FTS search via search_index failed: %s", e)
+
+        # Legacy path: go through provider (backward compatibility)
+        if self._provider is not None:
+            try:
+                import json
+                result_json = self._provider.handle_tool_call("personal_assistant", {
+                    "action": "search",
+                    "query": query,
+                    "locale": locale,
+                })
+                data = json.loads(result_json)
+                return data.get("facts", [])
+            except Exception as e:
+                logger.debug("FTS search via provider failed: %s", e)
+
+        return []
 
     def _search_semantic(
         self, query: str, *, limit: int = 20
@@ -167,20 +234,79 @@ class HybridRetriever:
         category_code: str | None = None,
         limit: int = 10,
     ) -> list[dict[str, Any]]:
-        """Get category-filtered baseline memories."""
-        try:
-            action = "list"
-            args: dict[str, Any] = {"action": action, "locale": locale}
-            if category_code:
-                args["category"] = category_code
+        """Get category-filtered baseline memories.
 
-            result_json = self._provider.handle_tool_call(
-                "personal_assistant", args,
-            )
-            import json
-            data = json.loads(result_json)
-            facts = data.get("facts", [])
-            return facts[:limit]
-        except Exception as e:
-            logger.debug("Baseline search failed: %s", e)
-            return []
+        Uses stream_repo/version_repo directly (new path) or falls back to
+        provider handle_tool_call (legacy path).
+        """
+        # New path: use repositories directly (no circular dep)
+        if self._stream_repo is not None and self._version_repo is not None and self._conn is not None:
+            try:
+                cursor = self._conn.execute(
+                    """
+                    SELECT ms.stream_id, mv.version_id, mv.title, mv.summary,
+                           mv.value_json, mv.recorded_at, mv.valid_from,
+                           ms.subject_person_id, ms.related_person_id,
+                           ms.category_id, mc.code AS category_code, mc.name AS category_name,
+                           sp.display_name AS subject_display_name
+                    FROM memory_streams ms
+                    JOIN current_memory_versions mv ON mv.stream_id = ms.stream_id
+                    JOIN memory_categories mc ON mc.id = ms.category_id
+                    LEFT JOIN persons sp ON sp.id = ms.subject_person_id
+                    WHERE ms.is_active = 1
+                    ORDER BY mv.recorded_at DESC
+                    LIMIT ?
+                    """,
+                    (limit * 2,),
+                )
+                rows = cursor.fetchall()
+                cols = [desc[0] for desc in cursor.description]
+                results = []
+                for row in rows:
+                    r = dict(zip(cols, row))
+                    results.append({
+                        "id": str(r.get("version_id", "")),
+                        "stream_id": str(r.get("stream_id", "")),
+                        "version_id": str(r.get("version_id", "")),
+                        "category": r.get("category_name", "General"),
+                        "category_code": r.get("category_code", "general"),
+                        "content": r.get("summary", ""),
+                        "summary": r.get("summary", ""),
+                        "title": r.get("title", ""),
+                        "tags": [],
+                        "score": 0.3,
+                        "match_reasons": ["baseline"],
+                        "subject_person": {
+                            "id": r.get("subject_person_id", 0),
+                            "display_name": r.get("subject_display_name", ""),
+                            "is_primary": False,
+                        },
+                        "related_person": None,
+                        "valid_from": str(r.get("valid_from", "")),
+                        "recorded_at": str(r.get("recorded_at", "")),
+                        "is_current": True,
+                    })
+                if category_code:
+                    results = [r for r in results if r.get("category_code") == category_code]
+                return results[:limit]
+            except Exception as e:
+                logger.debug("Baseline search via repositories failed: %s", e)
+
+        # Legacy path: go through provider (backward compatibility)
+        if self._provider is not None:
+            try:
+                import json
+                action = "list"
+                args: dict[str, Any] = {"action": action, "locale": locale}
+                if category_code:
+                    args["category"] = category_code
+                result_json = self._provider.handle_tool_call(
+                    "personal_assistant", args,
+                )
+                data = json.loads(result_json)
+                facts = data.get("facts", [])
+                return facts[:limit]
+            except Exception as e:
+                logger.debug("Baseline search via provider failed: %s", e)
+
+        return []

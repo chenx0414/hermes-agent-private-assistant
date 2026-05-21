@@ -58,6 +58,24 @@ def register_cli(subparsers) -> None:
     search_cmd.add_argument("--query", "-q", required=True, help="Search query")
     search_cmd.add_argument("--locale", "-l", default="en", help="Language")
 
+    # hermes personal_assistant experience
+    experience_sub = sub.add_parser("experience", help="Evaluate memory recall experience")
+    experience_subparsers = experience_sub.add_subparsers(dest="experience_command", help="Experience commands")
+
+    # hermes personal_assistant experience explain
+    experience_explain = experience_subparsers.add_parser("explain", help="Explain recall for one query")
+    experience_explain.add_argument("--query", "-q", required=True, help="Query to diagnose")
+    experience_explain.add_argument("--session", default="", help="Session ID")
+    experience_explain.add_argument("--locale", "-l", default="zh", help="Language")
+    experience_explain.add_argument("--json", action="store_true", help="Output raw JSON")
+
+    # hermes personal_assistant experience eval
+    experience_eval = experience_subparsers.add_parser("eval", help="Run built-in recall experience suite")
+    experience_eval.add_argument("--seed-demo", action="store_true", help="Seed demo memories before evaluation")
+    experience_eval.add_argument("--session", default="experience-eval", help="Session ID")
+    experience_eval.add_argument("--locale", "-l", default="zh", help="Language")
+    experience_eval.add_argument("--json", action="store_true", help="Output raw JSON")
+
     # hermes personal_assistant diagnose
     diag_cmd = sub.add_parser("diagnose", help="Run system health diagnostics")
     diag_cmd.add_argument("--json", action="store_true", help="Output as JSON")
@@ -334,10 +352,12 @@ def personal_assistant_command(args) -> None:
         _handle_persona(provider, args)
     elif action == "train":
         _handle_train(provider, args)
+    elif action == "experience":
+        _handle_experience(provider, args)
     elif action == "diagnose":
         _handle_diagnose(provider, args)
     else:
-        print("Usage: hermes personal_assistant [list|add|remove|stats|suggest|search|evolve|update|train]")
+        print("Usage: hermes personal_assistant [list|add|remove|stats|suggest|search|evolve|update|experience|train]")
         print("Run 'hermes personal_assistant list --help' for more options")
 
 
@@ -667,6 +687,88 @@ def _handle_persona(provider, args) -> None:
 
     data = json.loads(result)
     print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def _handle_experience(provider, args) -> None:
+    """Handle experience diagnostics subcommands."""
+    command = getattr(args, "experience_command", None)
+    locale = get_locale_from_args(args)
+
+    if command == "explain":
+        result = provider.handle_tool_call("memory", {
+            "action": "diagnose_query",
+            "query": getattr(args, "query", ""),
+            "session_id": getattr(args, "session", "") or "cli-memory",
+            "locale": locale,
+        })
+        data = json.loads(result)
+        if getattr(args, "json", False):
+            print(json.dumps(data, ensure_ascii=False, indent=2))
+            return
+        _print_experience_explain(data)
+    elif command == "eval":
+        result = provider.handle_tool_call("memory", {
+            "action": "experience_eval",
+            "seed_demo": bool(getattr(args, "seed_demo", False)),
+            "session_id": getattr(args, "session", "") or "experience-eval",
+            "locale": locale,
+        })
+        data = json.loads(result)
+        if getattr(args, "json", False):
+            print(json.dumps(data, ensure_ascii=False, indent=2))
+            return
+        _print_experience_eval(data)
+    else:
+        print("Usage: hermes personal_assistant experience [explain|eval]")
+        print("Run 'hermes personal_assistant experience explain --help' for more options")
+
+
+def _print_experience_explain(data: dict) -> None:
+    if not data.get("success"):
+        print(f"Error: {data.get('error', 'diagnosis_failed')}", file=sys.stderr)
+        return
+
+    decision = "inject" if data.get("should_inject") else "skip"
+    print("\n=== Memory Recall Diagnosis ===")
+    print(f"Decision: {decision} ({data.get('reason', 'unknown')})")
+    print(f"Results: {data.get('result_count', 0)}")
+    print(f"Context chars: {data.get('context_char_count', 0)}")
+
+    context = str(data.get("context", "") or "").strip()
+    if context:
+        print("\nContext:")
+        print(context)
+
+    recommendations = data.get("recommendations", []) or []
+    if recommendations:
+        print("\nRecommendations:")
+        for item in recommendations:
+            print(f"- {item}")
+    print()
+
+
+def _print_experience_eval(data: dict) -> None:
+    if not data.get("success"):
+        print(f"Error: {data.get('error', 'experience_eval_failed')}", file=sys.stderr)
+        return
+
+    print("\n=== Memory Experience Eval ===")
+    print(f"Score: {data.get('score', 0):.3f}")
+    print(f"Passed: {data.get('passed_count', 0)}/{data.get('scenario_count', 0)}")
+
+    scenarios = data.get("scenarios", []) or []
+    if scenarios:
+        print("\nScenarios:")
+        for scenario in scenarios:
+            status = "PASS" if scenario.get("passed") else "FAIL"
+            print(f"- {status} {scenario.get('name', 'unknown')} ({scenario.get('reason', 'unknown')})")
+
+    recommendations = data.get("recommendations", []) or []
+    if recommendations:
+        print("\nRecommendations:")
+        for item in recommendations:
+            print(f"- {item}")
+    print()
 
 
 def _handle_diagnose(provider, args) -> None:

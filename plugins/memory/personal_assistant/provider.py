@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from dataclasses import asdict, is_dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
@@ -41,6 +42,34 @@ logger = logging.getLogger(__name__)
 # Per spec: Cross-Session Identity Resolution Spec
 # Must NOT use session_id, conversation_id, thread_id, etc.
 DEFAULT_OWNER_USERNAME = "owner"
+
+
+def _diagnostic_dataclass_to_dict(value: Any) -> dict[str, Any] | None:
+    """Safely serialize a dataclass for diagnostic output."""
+    if value is None:
+        return None
+    if is_dataclass(value):
+        return asdict(value)
+    if isinstance(value, dict):
+        return dict(value)
+    return {"value": str(value)}
+
+
+def _diagnostic_result_to_dict(result: Any) -> dict[str, Any]:
+    """Serialize a MemorySearchResult without exposing raw internals."""
+    return {
+        "stream_id": getattr(result, "stream_id", None),
+        "version_id": getattr(result, "version_id", None),
+        "subject": getattr(result, "subject_display_name", None),
+        "subject_kind": getattr(result, "subject_kind", None),
+        "subject_key": getattr(result, "subject_key", None),
+        "category_code": getattr(result, "category_code", None),
+        "title": getattr(result, "title", ""),
+        "summary": getattr(result, "summary", ""),
+        "score": getattr(result, "score", 0),
+        "match_reasons": list(getattr(result, "match_reasons", ()) or ()),
+        "semantic_score": getattr(result, "semantic_score", None),
+    }
 
 
 class PersonalAssistantProvider(MemoryProvider):
@@ -1194,7 +1223,7 @@ class PersonalAssistantProvider(MemoryProvider):
             subject_person_id = primary_person["id"]
 
         # Get or create stream
-        title = content.get("en", content.get("zh", ""))
+        title = content.get(self._locale) or content.get("zh") or content.get("en") or ""
         stream = self._get_or_create_stream(subject_person_id, category_code, title)
 
         # Check for content-level duplicate in existing stream
@@ -1388,7 +1417,7 @@ class PersonalAssistantProvider(MemoryProvider):
         )
 
         # Get or create stream for general memory
-        title = content.get("en", content.get("zh", ""))
+        title = content.get(self._locale) or content.get("zh") or content.get("en") or ""
         stream = self._get_or_create_general_stream(
             owner_user_id=user["id"],
             memory_subject_id=memory_subject_id,
@@ -1727,6 +1756,59 @@ class PersonalAssistantProvider(MemoryProvider):
 
         return "\n".join(result_parts)
 
+    def _diagnose_query(self, query: str, *, session_id: str = "", locale: str = "zh") -> dict[str, Any]:
+        """Explain dynamic memory injection for one query.
+
+        This is intentionally side-effect-light: it uses a diagnostic session id
+        so focus updates inside the injection manager do not pollute the real
+        conversation focus state.
+        """
+        if not self._initialized:
+            return {"success": False, "error": "provider_not_initialized"}
+        if not query or not query.strip():
+            return {"success": False, "error": "query_required"}
+        if self._injection_manager is None:
+            return {"success": False, "error": "injection_manager_unavailable"}
+
+        sid = session_id or self._session_id or "diagnose"
+        diagnose_sid = f"{sid}:diagnose"
+
+        persona_weights = self._resolve_persona_injection_weights(sid)
+        if persona_weights is not None:
+            self._injection_manager.configure_for_persona(
+                category_weights=persona_weights["category_weights"],
+                subject_kind_weights=persona_weights["subject_kind_weights"],
+                dynamic_limit=persona_weights["dynamic_limit"],
+            )
+
+        decision = self._injection_manager.decide(
+            query=query,
+            session_id=diagnose_sid,
+            locale=locale,
+            turn_number=self._turn_count,
+        )
+
+        resolution = decision.resolution
+        results = list(decision.results or ())
+        from .experience_eval import build_diagnosis_recommendations
+
+        return {
+            "success": True,
+            "query": query,
+            "should_inject": decision.should_inject,
+            "reason": decision.reason,
+            "context": decision.context,
+            "context_char_count": len(decision.context or ""),
+            "resolution": _diagnostic_dataclass_to_dict(resolution),
+            "result_count": len(results),
+            "results": [_diagnostic_result_to_dict(r) for r in results],
+            "persona": persona_weights.get("persona_key") if persona_weights else None,
+            "recommendations": build_diagnosis_recommendations(
+                decision.reason,
+                should_inject=decision.should_inject,
+            ),
+        }
+
     def _generate_suggestions(self, query: str) -> str:
         """Generate proactive suggestions based on user profile and query context."""
         return ""  # Simplified - suggestions require profile analysis
@@ -1990,6 +2072,7 @@ class PersonalAssistantProvider(MemoryProvider):
                                 "opportunity_action_plan", "opportunity_action_list",
                                 "opportunity_action_confirm", "opportunity_action_execute",
                                 "opportunity_action_cancel",
+                                "diagnose_query", "experience_eval",
                                 "persona_list", "persona_get", "persona_set",
                                 "persona_update_style", "persona_preview",
                                 "persona_reset", "persona_create", "persona_delete",
@@ -2167,6 +2250,10 @@ class PersonalAssistantProvider(MemoryProvider):
             return self._action_evolve()
         elif action == "consolidate":
             return self._action_consolidate(args, locale)
+        elif action == "diagnose_query":
+            return self._action_diagnose_query(args, locale)
+        elif action == "experience_eval":
+            return self._action_experience_eval(args, locale)
         elif action == "person_add":
             return self._action_person_add(args, locale)
         elif action == "person_list":
@@ -3001,6 +3088,38 @@ class PersonalAssistantProvider(MemoryProvider):
                 "observations": [o.to_dict() for o in observations],
             })
         except Exception as e:
+            return json.dumps({"success": False, "error": str(e)})
+
+    def _action_diagnose_query(self, args: dict[str, Any], locale: str) -> str:
+        """Diagnose whether and why a query receives memory injection."""
+        query = str(args.get("query", "") or "")
+        session_id = str(args.get("session_id", "") or self._session_id)
+        try:
+            result = self._diagnose_query(query, session_id=session_id, locale=locale)
+            return json.dumps(result, ensure_ascii=False, default=str)
+        except Exception as e:
+            logger.debug("diagnose_query failed: %s", e, exc_info=True)
+            return json.dumps({"success": False, "error": str(e)})
+
+    def _action_experience_eval(self, args: dict[str, Any], locale: str) -> str:
+        """Run built-in user-experience memory scenarios."""
+        try:
+            from .experience_eval import run_builtin_experience_suite, seed_demo_memories
+
+            seed_results = []
+            if args.get("seed_demo", False):
+                seed_results = seed_demo_memories(self)
+
+            report = run_builtin_experience_suite(
+                self,
+                session_id=str(args.get("session_id", "") or "experience-eval"),
+                locale=locale,
+            )
+            if seed_results:
+                report["seeded"] = seed_results
+            return json.dumps(report, ensure_ascii=False, default=str)
+        except Exception as e:
+            logger.debug("experience_eval failed: %s", e, exc_info=True)
             return json.dumps({"success": False, "error": str(e)})
 
     def _evolve_facts(self, facts: list) -> tuple:

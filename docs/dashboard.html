@@ -95,6 +95,56 @@ input, select { background: #0f172a; border: 1px solid #334155; color: #e2e8f0; 
 <div class="card" style="grid-column: span 2;">
 <h2>System Prompt Preview</h2>
 <div id="preview-content" class="action-result" style="max-height:400px"><div class="empty">Loading...</div></div>
+
+    <!-- Brain Health -->
+    <div class="card">
+    <h2>Brain Health</h2>
+    <div id="health-content"><div class="empty">Run Dream Cycle to compute</div></div>
+    <button class="btn" onclick="checkHealth()" style="margin-top:12px">Check Health</button>
+    </div>
+
+    <!-- Dream Cycle -->
+    <div class="card">
+    <h2>Dream Cycle</h2>
+    <select id="dream-phases" style="width:100%;padding:8px;background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:6px;font-size:13px">
+    <option value="">All Phases</option>
+    <option value="lint,expire,boost,decay,report">Maintenance (lint+expire+boost+decay)</option>
+    <option value="expire,boost,decay">Importance Mgmt Only</option>
+    <option value="lint">Lint Only</option>
+    </select>
+    <button class="btn" onclick="runDreamCycle()" style="margin-top:12px">Run Dream Cycle</button>
+    <div id="dream-result" class="action-result" style="display:none;margin-top:12px"></div>
+    </div>
+
+    <!-- Hot Memory -->
+    <div class="card">
+    <h2>Hot Memory Lookup</h2>
+    <input type="text" id="hot-entity" placeholder="Entity name (e.g., emma, python)">
+    <select id="hot-type" style="width:100%;padding:8px;background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:6px;font-size:13px;margin-top:4px">
+    <option value="">Auto Detect</option>
+    <option value="person">Person</option>
+    <option value="project">Project</option>
+    <option value="topic">Topic</option>
+    <option value="tool">Tool</option>
+    </select>
+    <button class="btn" onclick="hotLookup()" style="margin-top:12px">Look Up</button>
+    <div id="hot-result" class="action-result" style="display:none;margin-top:12px"></div>
+    </div>
+
+    <!-- Compiled Truths -->
+    <div class="card">
+    <h2>Compiled Truths</h2>
+    <select id="ct-entity-type" style="width:100%;padding:8px;background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:6px;font-size:13px">
+    <option value="">All Types</option>
+    <option value="person">Person</option>
+    <option value="project">Project</option>
+    <option value="topic">Topic</option>
+    <option value="tool">Tool</option>
+    </select>
+    <button class="btn" onclick="listTruths()" style="margin-top:12px">List Truths</button>
+    <div id="ct-result" class="action-result" style="display:none;margin-top:12px"></div>
+    </div>
+
 </div>
 </div>
 
@@ -158,7 +208,8 @@ async function loadPersonas() {
                 <strong>${esc(p.display_name)}</strong> <code>${esc(p.key)}</code>
                 ${p.is_default ? '<span class="badge active">default</span>' : ''}
                 <br><small style="color:#94a3b8">${esc(p.description || '')}</small>
-            </div>`
+            </div>
+
         ).join('');
     }
 }
@@ -194,6 +245,62 @@ async function loadPreview() {
 refreshStats();
 loadPersonas();
 loadPreview();
+
+async function checkHealth() {
+    const r = await apiCall('diagnose', {component: 'health'});
+    const el = document.getElementById('health-content');
+    if (r.success) {
+        el.innerHTML = `<div class="stat-row"><span class="stat-label">Overall Score</span><span class="stat-value">${esc(r.overall_score || 'N/A')}/100</span></div>
+        <div class="stat-row"><span class="stat-label">Grade</span><span class="stat-value">${esc(r.grade || 'N/A')}</span></div>`;
+        if (r.issues && r.issues.length) {
+            el.innerHTML += '<br><strong>Issues:</strong><br>' + r.issues.map(i => esc(i)).join('<br>');
+        }
+    }
+}
+
+async function runDreamCycle() {
+    const phases = document.getElementById('dream-phases').value;
+    const r = await apiCall('dream_cycle', {phases: phases || undefined});
+    const el = document.getElementById('dream-result');
+    el.style.display = 'block';
+    if (r.success) {
+        el.innerHTML = `<strong>Dream Cycle Complete</strong><br>
+        Duration: ${esc(r.duration_seconds)}s<br>
+        ${r.expired_count ? 'Expired: '+esc(r.expired_count)+'<br>' : ''}
+        ${r.boosted_count ? 'Boosted: '+esc(r.boosted_count)+'<br>' : ''}
+        ${r.decayed_count ? 'Decayed: '+esc(r.decayed_count)+'<br>' : ''}`;
+    }
+}
+
+async function hotLookup() {
+    const entity = document.getElementById('hot-entity').value.trim();
+    if (!entity) return;
+    const etype = document.getElementById('hot-type').value;
+    const r = await apiCall('hot', {entity, entity_type: etype || undefined});
+    const el = document.getElementById('hot-result');
+    el.style.display = 'block';
+    if (r.success) {
+        el.innerHTML = `<strong>${esc(entity)}</strong> (${esc(r.entity_type)})<br>
+        ${r.stats ? 'Memories: '+esc(r.stats.total_memories || 0)+'<br>' : ''}
+        Query: ${esc(r.query_time_ms)}ms`;
+    }
+}
+
+async function listTruths() {
+    const etype = document.getElementById('ct-entity-type').value;
+    const r = await apiCall('truths', {entity_type: etype || undefined});
+    const el = document.getElementById('ct-result');
+    el.style.display = 'block';
+    if (r.success && r.truths && r.truths.length) {
+        el.innerHTML = r.truths.map(t =>
+            `<div style="margin-bottom:8px;padding:8px;background:#0f172a;border-radius:6px">
+            <strong>${esc(t.entity_key)}</strong> <code>${esc(t.entity_type)}</code> v${esc(t.version)}</div>`
+        ).join('');
+    } else {
+        el.innerHTML = '<div class="empty">No compiled truths found</div>';
+    }
+}
+
 </script>
 </body>
 </html>

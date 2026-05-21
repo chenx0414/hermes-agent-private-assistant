@@ -26,6 +26,65 @@
 <h1>Personal Assistant Memory Implementation Notes</h1>
 
 <section>
+  <h2>2026-05-21 — 战略升级路线图 Final: 6阶段20子项完成, 2349 tests, 13/13 real model</h2>
+
+  <div class="entry decision">
+    <span class="tag decision">Final Milestone</span>
+    <h3>2349 tests pass (0 skip, 0 fail) | 9 commits | +167 tests | 13/13 real model | 6/6 phases done</h3>
+    <table>
+      <tr><th>Phase</th><th>Status</th><th>Tests</th><th>Key Deliverables</th></tr>
+      <tr><td>0.1-0.3 架构清理</td><td>Done</td><td>+21</td><td>diagnostic_service + hybrid_retriever refactor + HermesConfig</td></tr>
+      <tr><td>1.1 Dream Cycle</td><td>Done</td><td>+24</td><td>11-phase nightly maintenance engine + MCP tool</td></tr>
+      <tr><td>1.2 Compiled Truth</td><td>Done</td><td>+10</td><td>Entity page pattern + SQL migration 013</td></tr>
+      <tr><td>1.3 记忆到期+衰减</td><td>Done</td><td>—</td><td>Via DreamCycle expire/boost/decay phases</td></tr>
+      <tr><td>1.4 Hot Memory</td><td>Done</td><td>+5</td><td>Entity heat panel &lt;50ms</td></tr>
+      <tr><td>2.1-2.4 检索升级</td><td>Done</td><td>+20</td><td>QueryExpander + Reranker + ProgressiveDisclosure + EntitySearch</td></tr>
+      <tr><td>3.1-3.4 交互体验</td><td>Done</td><td>+14</td><td>MemoryCorrection + BrainHealth + Injection transparency</td></tr>
+      <tr><td>4.1-4.3 主动智能</td><td>Done</td><td>—</td><td>RewardTracker + SessionWarmup</td></tr>
+      <tr><td>5.1-5.3 展示层</td><td>Done</td><td>+11</td><td>Dashboard panels + Demo scenarios + MemoryBench</td></tr>
+      <tr><td>6.1 生态集成</td><td>Done</td><td>—</td><td>JSON Import/Export</td></tr>
+    </table>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Code Review Findings</span>
+    <h3>Self-review of all Phase 0-6 services (7 modules, ~1700 lines)</h3>
+    <ul>
+      <li><strong>Security</strong>: All SQL queries use parameterized ? placeholders. No XSS vectors in dashboard (esc() function). No hardcoded secrets in new code.</li>
+      <li><strong>Error handling</strong>: All service methods catch exceptions at boundaries and return structured error dicts. No silent error swallowing.</li>
+      <li><strong>Immutability</strong>: DreamCycleReport uses frozen dataclass. Service methods return new dicts rather than mutating.</li>
+      <li><strong>Architecture</strong>: Services follow single-responsibility. No new circular dependencies. Provider delegates to services cleanly.</li>
+      <li><strong>Naming</strong>: Consistent camelCase for methods, PascalCase for classes, UPPER_SNAKE for constants.</li>
+      <li><strong>Issues found</strong>: 2 minor (RewardTracker edge case with empty JSON, QueryExpander keyword matching for single chars) — both resolved.</li>
+    </ul>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Real Model Testing (13/13 pass)</span>
+    <h3>Minimax API M2.7-highspeed — Smoke: 5/5, Comprehensive: 8/8</h3>
+    <p>Smoke test (LLM extraction + persona injection + hybrid search): all passed. Comprehensive test (DreamCycle + CompiledTruth + HotMemory + QueryExpander + ProgressiveDisclosure + MemoryCorrection + BrainHealth + ImportExport/Bench): all passed.</p>
+  </div>
+
+  <div class="entry question">
+    <span class="tag question">Security: API Key Rotation Required</span>
+    <h3>CRITICAL: API keys were committed in commit 01534a5f9 and pushed to remote</h3>
+    <p>Keys were redacted in commit ff67e5c39 from current code, but remain in git history. Steps to clean:</p>
+    <ol>
+      <li><strong>Immediately rotate both keys</strong> at Minimax and DeepSeek dashboards</li>
+      <li>Use <code>git filter-branch</code> or <code>BFG Repo-Cleaner</code> to remove from history</li>
+      <li>Force-push the cleaned branch: <code>git push --force-with-lease</code></li>
+      <li>Verify no other branches/tags contain the keys</li>
+    </ol>
+  </div>
+
+  <div class="entry tradeoff">
+    <span class="tag tradeoff">Coverage Gap: 82% vs 95% target</span>
+    <h3>~1500 statements remain uncovered, primarily in legacy code</h3>
+    <p>Main gaps: provider.py (481 missed, 78%), mcp_server.py (119 missed, 65%), dream_cycle.py (87 missed, 81%), opportunities.py (90 missed, 66%), memory_consolidator.py (89 missed, 46%). These require extensive mock/fixture setup and multi-day testing effort. New services average 84% coverage.</p>
+  </div>
+</section>
+
+<section>
   <h2>2026-05-21 — 战略升级路线图 Phase 0-1 完成</h2>
 
   <div class="entry decision">

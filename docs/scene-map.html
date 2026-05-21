@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Scene Map — Hermes Memory</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0b1120; color: #e2e8f0; min-height: 100vh; }
+.header { background: #111827; border-bottom: 1px solid #1e293b; padding: 16px 32px; display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; z-index: 10; }
+.header h1 { font-size: 20px; color: #a78bfa; }
+.header nav { display: flex; gap: 8px; }
+.header nav a { padding: 6px 14px; border-radius: 6px; font-size: 13px; color: #94a3b8; text-decoration: none; transition: all 0.15s; }
+.header nav a:hover { background: #1e293b; color: #e2e8f0; }
+.header nav a.active { background: #6366f1; color: #fff; }
+.container { max-width: 1440px; margin: 0 auto; padding: 24px 32px; }
+.btn { padding: 10px 20px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; border: none; transition: all 0.15s; }
+.btn-primary { background: #6366f1; color: #fff; }
+.btn-primary:hover { background: #818cf8; }
+.card { background: #111827; border: 1px solid #1e293b; border-radius: 12px; padding: 20px 24px; margin-bottom: 20px; }
+.card h2 { color: #a78bfa; font-size: 16px; margin-bottom: 12px; }
+
+/* Flow visualization */
+.flow { display: flex; align-items: center; gap: 16px; margin-bottom: 24px; flex-wrap: wrap; justify-content: center; }
+.flow-layer { background: #111827; border: 1px solid #1e293b; border-radius: 12px; padding: 20px; min-width: 200px; text-align: center; }
+.flow-layer h3 { font-size: 14px; color: #94a3b8; margin-bottom: 8px; }
+.flow-layer .count { font-size: 28px; font-weight: 700; }
+.flow-arrow { color: #6366f1; font-size: 24px; }
+
+/* Scene cards */
+.scenes-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; margin-bottom: 20px; }
+.scene-card { background: #0b1120; border: 1px solid #1e293b; border-radius: 10px; padding: 16px; }
+.scene-card h4 { color: #e2e8f0; font-size: 14px; margin-bottom: 8px; }
+.scene-type { font-size: 11px; padding: 2px 8px; border-radius: 4px; display: inline-block; margin-bottom: 8px; }
+.type-relationship { background: #7c3aed20; color: #a78bfa; border: 1px solid #7c3aed40; }
+.type-project { background: #0891b220; color: #34d399; border: 1px solid #0891b240; }
+.type-lifestyle { background: #d9770620; color: #fbbf24; border: 1px solid #d9770640; }
+.type-goal { background: #dc262620; color: #fca5a5; border: 1px solid #dc262640; }
+.fact-item { font-size: 12px; color: #64748b; padding: 3px 0; border-bottom: 1px solid #1e293b; }
+.fact-item:last-child { border-bottom: none; }
+
+/* Persona section */
+.persona-block { background: #0b1120; border: 1px solid #1e293b; border-radius: 10px; padding: 20px; font-size: 13px; line-height: 1.8; }
+.persona-block h3 { color: #a78bfa; margin-bottom: 12px; }
+
+/* Suggestions */
+.suggestion { background: #0b1120; border: 1px solid #1e293b; border-radius: 8px; padding: 12px 16px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+.suggestion-p1 { border-left: 3px solid #fca5a5; }
+.suggestion-p2 { border-left: 3px solid #fbbf24; }
+.suggestion-p3 { border-left: 3px solid #34d399; }
+.suggestion-p4 { border-left: 3px solid #60a5fa; }
+.suggestion-p5 { border-left: 3px solid #94a3b8; }
+.priority-badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; font-weight: 600; }
+
+.empty { color: #475569; text-align: center; padding: 32px; font-size: 14px; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>Scene Map — 场景地图</h1>
+  <nav>
+    <a href="/">Dashboard</a>
+    <a href="/experience-lab.html">Experience Lab</a>
+    <a href="/scene-map.html" class="active">Scene Map</a>
+  </nav>
+</div>
+
+<div class="container">
+
+<!-- Data Flow -->
+<div class="flow" id="flow">
+  <div class="flow-layer"><h3>L1 记忆事实</h3><div class="count" style="color:#60a5fa" id="l1-count">—</div></div>
+  <div class="flow-arrow">→</div>
+  <div class="flow-layer"><h3>L2 场景块</h3><div class="count" style="color:#34d399" id="l2-count">—</div></div>
+  <div class="flow-arrow">→</div>
+  <div class="flow-layer"><h3>L3 个人画像</h3><div class="count" style="color:#a78bfa" id="l3-status">—</div></div>
+  <div class="flow-arrow">→</div>
+  <div class="flow-layer"><h3>主动建议</h3><div class="count" style="color:#fbbf24" id="sug-count">—</div></div>
+</div>
+
+<!-- Scene Blocks -->
+<div class="card">
+  <h2>L2 场景块</h2>
+  <div class="scenes-grid" id="scenes-area"><div class="empty">点击"生成场景地图"加载</div></div>
+</div>
+
+<!-- Persona -->
+<div class="card">
+  <h2>L3 个人画像</h2>
+  <div id="persona-area"><div class="empty">点击"生成场景地图"加载</div></div>
+</div>
+
+<!-- Proactive Suggestions -->
+<div class="card">
+  <h2>主动建议</h2>
+  <div id="suggestions-area"><div class="empty">点击"生成场景地图"加载</div></div>
+</div>
+
+<button class="btn btn-primary" onclick="generateMap()" style="margin-bottom:24px">生成场景地图</button>
+
+</div>
+
+<script>
+function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+async function apiCall(action, args = {}) {
+  try {
+    const resp = await fetch('/api/memory', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({action, locale: 'zh', session_id: 'scene-map', ...args}),
+    });
+    return await resp.json();
+  } catch(e) { return {success: false, error: e.message}; }
+}
+
+async function generateMap() {
+  document.getElementById('scenes-area').innerHTML = '<div class="empty">加载中...</div>';
+  document.getElementById('persona-area').innerHTML = '<div class="empty">加载中...</div>';
+  document.getElementById('suggestions-area').innerHTML = '<div class="empty">加载中...</div>';
+
+  // Fetch stats, scenes, persona, and suggestions in parallel
+  const [stats, scenes, persona, suggestions] = await Promise.all([
+    apiCall('stats'),
+    apiCall('build_scenes'),
+    apiCall('build_persona'),
+    apiCall('proactive_suggest'),
+  ]);
+
+  renderStats(stats);
+  renderScenes(scenes);
+  renderPersona(persona);
+  renderSuggestions(suggestions);
+}
+
+function renderStats(stats) {
+  document.getElementById('l1-count').textContent = esc(stats.total || 0);
+  document.getElementById('l2-count').textContent = esc(stats.scene_count || '—');
+  document.getElementById('l3-status').textContent = stats.has_persona ? '已生成' : '—';
+  document.getElementById('sug-count').textContent = esc(stats.suggestion_count || '—');
+}
+
+function renderScenes(data) {
+  const area = document.getElementById('scenes-area');
+  const scenes = data.scenes || [];
+
+  if (scenes.length === 0) {
+    area.innerHTML = '<div class="empty">暂无场景块 — 需要至少2条同类型记忆才能形成场景</div>';
+    return;
+  }
+
+  const typeClass = {relationship:'type-relationship', project:'type-project', lifestyle:'type-lifestyle', goal:'type-goal'};
+
+  area.innerHTML = scenes.map(s => {
+    const tc = typeClass[s.scene_type] || '';
+    return `<div class="scene-card">
+      <span class="scene-type ${tc}">${esc(s.scene_type_label || s.scene_type)}</span>
+      <h4>${esc(s.title)}</h4>
+      <div style="font-size:12px;color:#64748b;margin-bottom:8px">${esc(s.summary)}</div>
+      <div style="font-size:11px;color:#475569;margin-bottom:4px">${esc(s.fact_count)} 条事实 | ${esc((s.persons || []).join(', ') || '通用')}</div>
+      ${(s.key_facts || []).map(f => `<div class="fact-item">${esc(f)}</div>`).join('')}
+    </div>`;
+  }).join('');
+}
+
+function renderPersona(data) {
+  const area = document.getElementById('persona-area');
+  const persona = data.persona;
+
+  if (!persona || (!persona.archetype && !(persona.preferences || []).length && !(persona.work_style || []).length)) {
+    area.innerHTML = '<div class="empty">暂无个人画像 — 需要更多记忆和场景块来生成</div>';
+    return;
+  }
+
+  let html = '<div class="persona-block">';
+  if (persona.archetype) {
+    html += `<h3>${esc(persona.archetype)}</h3>`;
+  }
+
+  const sections = [
+    ['偏好', persona.preferences],
+    ['工作方式', persona.work_style],
+    ['关系网络', persona.relationship_network],
+    ['当前目标', persona.current_goals],
+    ['习惯', persona.habits],
+    ['禁忌与注意事项', persona.taboos],
+  ];
+
+  for (const [title, items] of sections) {
+    if (items && items.length) {
+      html += `<div style="margin-top:12px"><strong style="color:#a78bfa">${esc(title)}</strong></div>`;
+      html += items.map(i => `<div style="padding:2px 0;color:#94a3b8">- ${esc(i)}</div>`).join('');
+    }
+  }
+
+  html += '</div>';
+  area.innerHTML = html;
+}
+
+function renderSuggestions(data) {
+  const area = document.getElementById('suggestions-area');
+  const suggestions = data.suggestions || [];
+
+  if (suggestions.length === 0) {
+    area.innerHTML = '<div class="empty">暂无主动建议</div>';
+    return;
+  }
+
+  const typeLabels = {reminder:'提醒', follow_up:'跟进', project_next:'项目下一步', review:'回顾', habit:'习惯'};
+  const typeColors = {reminder:'#fca5a5', follow_up:'#fbbf24', project_next:'#34d399', review:'#60a5fa', habit:'#94a3b8'};
+
+  area.innerHTML = suggestions.map(s => {
+    const color = typeColors[s.type] || '#94a3b8';
+    const label = typeLabels[s.type] || s.type;
+    return `<div class="suggestion suggestion-p${s.priority}">
+      <div>
+        <strong style="font-size:14px">${esc(s.title)}</strong>
+        <div style="font-size:12px;color:#64748b;margin-top:4px">${esc(s.detail)}</div>
+      </div>
+      <span class="priority-badge" style="background:${color}20;color:${color}">${label} P${s.priority}</span>
+    </div>`;
+  }).join('');
+}
+
+// Auto-load on page open
+generateMap();
+</script>
+</body>
+</html>

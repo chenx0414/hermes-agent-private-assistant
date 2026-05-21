@@ -39,6 +39,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._serve_file(lab_path, "text/html")
             else:
                 self._json({"error": "experience-lab.html not found"}, 404)
+        elif path == "/scene-map.html":
+            scene_path = Path(__file__).parent.parent.parent.parent / "docs" / "scene-map.html"
+            if scene_path.exists():
+                self._serve_file(scene_path, "text/html")
+            else:
+                self._json({"error": "scene-map.html not found"}, 404)
         elif path == "/api/memory":
             self._json({"error": "Use POST for API calls"}, 405)
         else:
@@ -56,6 +62,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     return
 
                 action = args.get("action", "")
+
+                # Handle new P4/P5/P6 actions directly
+                if action == "build_scenes":
+                    self._handle_build_scenes()
+                    return
+                elif action == "build_persona":
+                    self._handle_build_persona()
+                    return
+                elif action == "proactive_suggest":
+                    self._handle_proactive_suggest()
+                    return
+                # Handle stats with scene/persona/suggestion counts
+                elif action == "stats":
+                    self._handle_stats_enhanced()
+                    return
+
                 result = self.provider.handle_tool_call("memory", {
                     "action": action,
                     **{k: v for k, v in args.items() if k != "action"},
@@ -80,6 +102,73 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(json.dumps(data, ensure_ascii=False, default=str).encode())
+
+    def _handle_build_scenes(self):
+        """Handle build_scenes action."""
+        try:
+            from plugins.memory.personal_assistant.services.scene_blocks import SceneBlockBuilder
+            builder = SceneBlockBuilder(self.provider._conn)
+            scenes = builder.build_scenes()
+            self._json({"success": True, "scenes": [s.to_dict() for s in scenes]})
+        except Exception as e:
+            self._json({"success": False, "error": str(e)}, 500)
+
+    def _handle_build_persona(self):
+        """Handle build_persona action."""
+        try:
+            from plugins.memory.personal_assistant.services.scene_blocks import SceneBlockBuilder
+            builder = SceneBlockBuilder(self.provider._conn)
+            persona = builder.build_persona()
+            self._json({"success": True, "persona": persona.to_dict()})
+        except Exception as e:
+            self._json({"success": False, "error": str(e)}, 500)
+
+    def _handle_proactive_suggest(self):
+        """Handle proactive_suggest action."""
+        try:
+            from plugins.memory.personal_assistant.services.proactive_assistant import ProactiveAssistant
+            assistant = ProactiveAssistant(self.provider._conn)
+            report = assistant.generate_suggestions()
+            self._json(report.to_dict())
+        except Exception as e:
+            self._json({"success": False, "error": str(e)}, 500)
+
+    def _handle_stats_enhanced(self):
+        """Enhanced stats with scene/persona/suggestion counts."""
+        try:
+            from plugins.memory.personal_assistant.services.scene_blocks import SceneBlockBuilder
+            from plugins.memory.personal_assistant.services.proactive_assistant import ProactiveAssistant
+
+            result = json.loads(self.provider.handle_tool_call("memory", {
+                "action": "stats",
+            }))
+
+            # Add scene count
+            try:
+                builder = SceneBlockBuilder(self.provider._conn)
+                scenes = builder.build_scenes()
+                result["scene_count"] = len(scenes)
+            except Exception:
+                result["scene_count"] = 0
+
+            # Check for persona
+            try:
+                persona = builder.build_persona()
+                result["has_persona"] = bool(persona.archetype or persona.preferences)
+            except Exception:
+                result["has_persona"] = False
+
+            # Add suggestion count
+            try:
+                assistant = ProactiveAssistant(self.provider._conn)
+                report = assistant.generate_suggestions()
+                result["suggestion_count"] = report.total_count
+            except Exception:
+                result["suggestion_count"] = 0
+
+            self._json(result)
+        except Exception as e:
+            self._json({"success": False, "error": str(e)}, 500)
 
 
 def main():

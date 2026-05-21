@@ -26,6 +26,40 @@
 <h1>Personal Assistant Memory Implementation Notes</h1>
 
 <section>
+  <h2>2026-05-21 — P6 + P5 + P4: 展示效果 + 主动助理 + 场景块 完成 (最终交付)</h2>
+
+  <div class="entry decision">
+    <span class="tag decision">Final Delivery</span>
+    <h3>P0-P6 全部完成: 2521 tests, 9 commits, 6/6 priorities</h3>
+    <table>
+      <tr><th>Priority</th><th>主题</th><th>状态</th><th>核心交付</th><th>Tests</th></tr>
+      <tr><td>P0</td><td>体验诊断闭环</td><td>Done</td><td>Memory Experience Lab (experience-lab.html)</td><td>+27</td></tr>
+      <tr><td>P1</td><td>真实Hermes测试升级</td><td>Done</td><td>experience_quality_test.py (5场景/8子场景/加权评分)</td><td>+34</td></tr>
+      <tr><td>P2</td><td>召回质量强化</td><td>Done</td><td>分数分解+新鲜度衰减+召回解释+反召回测试</td><td>+26</td></tr>
+      <tr><td>P3</td><td>写入质量强化</td><td>Done</td><td>五维质量评分(原子性/可检索性/隐私/过期/置信度)</td><td>+32</td></tr>
+      <tr><td>P4</td><td>场景块与个人模型</td><td>Done</td><td>L2 SceneBlock(4类)+L3 PersonaProfile(6维+Markdown)</td><td>+16</td></tr>
+      <tr><td>P5</td><td>主动助理能力</td><td>Done</td><td>5类建议(提醒/跟进/项目下一步/回顾/习惯)</td><td>+13</td></tr>
+      <tr><td>P6</td><td>展示效果</td><td>Done</td><td>三屏演示(对话+诊断+场景地图)</td><td>—</td></tr>
+    </table>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Final Stats</span>
+    <h3>交付统计</h3>
+    <table>
+      <tr><th>指标</th><th>数值</th></tr>
+      <tr><td>总测试数</td><td>2521 passed, 0 skipped, 0 failed</td></tr>
+      <tr><td>新增测试</td><td>148 tests (P0:27 + P1:34 + P2:26 + P3:32 + P4:16 + P5:13)</td></tr>
+      <tr><td>Git commits</td><td>9 (P0-P6 + roadmap)</td></tr>
+      <tr><td>新增服务模块</td><td>4 (memory_quality, scene_blocks, proactive_assistant, diagnostic_service扩展)</td></tr>
+      <tr><td>新增HTML页面</td><td>2 (experience-lab.html, scene-map.html)</td></tr>
+      <tr><td>新增Spec文档</td><td>7 (P0-P6)</td></tr>
+      <tr><td>真实模型测试</td><td>8/8 scenarios pass, Grade A (1.000)</td></tr>
+    </table>
+  </div>
+</section>
+
+<section>
   <h2>2026-05-21 — P3: 写入质量强化 完成</h2>
 
   <div class="entry decision">

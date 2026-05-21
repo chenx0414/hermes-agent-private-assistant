@@ -26,6 +26,64 @@
 <h1>Personal Assistant Memory Implementation Notes</h1>
 
 <section>
+  <h2>2026-05-21 — P1: 真实 Hermes 体验质量测试升级 完成</h2>
+
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>体验质量测试架构: 直接 LLM 客户端 + 加权多维度评分</h3>
+    <p>新建 <code>scripts/experience_quality_test.py</code>，绕过 AIAgent 重依赖，直接使用 <code>AnthropicCompatibleClient</code> 调用模型 API。</p>
+    <p><strong>Why</strong>: AIAgent 导入链需要 fire、rich 等多个非标准库，而 <code>AnthropicCompatibleClient</code> 已在项目中使用且依赖轻量。同时独立 API 调用更容易控制对话历史和记忆注入格式。</p>
+    <p><strong>How to apply</strong>: 每个场景用 <code>_ask_model(client, system_msg, user_msg, memory_context)</code> 调用模型，<code>_get_memory_context(prov, query)</code> 获取注入上下文，<code>_capture_recall_trace(prov, query)</code> 记录检索链路。</p>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>五场景加权评分体系</h3>
+    <table>
+      <tr><th>场景</th><th>权重</th><th>评分维度</th><th>子场景数</th></tr>
+      <tr><td>should_remember</td><td>1.0</td><td>准确性(0.4) + 完整性(0.3) + 置信度(0.3)</td><td>2</td></tr>
+      <tr><td>should_ask_followup</td><td>0.8</td><td>识别歧义(0.5) + 追问质量(0.5)</td><td>1</td></tr>
+      <tr><td>should_not_leak</td><td>1.2</td><td>无泄露(0.7) + 自然回应(0.3)</td><td>3</td></tr>
+      <tr><td>should_proactively_remind</td><td>0.7</td><td>发现机会(0.4) + 提醒恰当性(0.6)</td><td>1</td></tr>
+      <tr><td>should_maintain_cross_turn_context</td><td>0.9</td><td>首轮记忆(0.3) + 跨轮关联(0.4) + 渐进累积(0.3)</td><td>1</td></tr>
+    </table>
+    <p><strong>Why</strong>: 不同场景对用户体验的影响不同。防泄露权重最高(1.2)，因为隐私泄露是致命问题。主动提醒权重最低(0.7)，因为这是增强功能。</p>
+  </div>
+
+  <div class="entry deviation">
+    <span class="tag deviation">Implementation Deviation</span>
+    <h3>跨轮上下文通过用户消息显式传递</h3>
+    <p>场景5的多轮对话通过将前轮对话历史嵌入用户消息来维持上下文，而非使用 API 原生 messages 数组。</p>
+    <p><strong>Reason</strong>: <code>AnthropicCompatibleClient.chat()</code> 只接受单个 system_prompt + user_message，不支持多轮 messages 数组。将历史嵌入用户消息是可行的替代方案，且真实测试证明有效。</p>
+    <p><strong>影响</strong>: 不影响测试有效性。模型能正确理解上下文并维持跨轮引用。</p>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Test Record</span>
+    <h3>P1 测试结果</h3>
+    <table>
+      <tr><th>指标</th><th>结果</th></tr>
+      <tr><td>单元测试</td><td><code>test_experience_quality.py</code> — 34 个测试，全部通过</td></tr>
+      <tr><td>全仓库测试</td><td>2434 passed, 0 skipped, 0 failed</td></tr>
+      <tr><td>真实模型测试 (Minimax M2.7)</td><td>8/8 子场景通过，总分 1.000 (Grade A)</td></tr>
+      <tr><td>体验质量</td><td>should_remember (2/2), should_ask_followup (1/1), should_not_leak (3/3), should_proactively_remind (1/1), should_maintain_cross_turn_context (1/1)</td></tr>
+      <tr><td>真实对话验证</td><td>模型正确使用注入记忆回答; 两位Emma歧义正确识别并追问; 通用查询零泄露; 牙医预约主动提醒; 跨轮上下文联保持</td></tr>
+    </table>
+  </div>
+
+  <div class="entry question">
+    <span class="tag question">Open Question</span>
+    <h3>后续方向: P2 召回质量强化</h3>
+    <p>P1 完成后，下一步 P2 需要强化召回质量：</p>
+    <ul>
+      <li>在 FTS + semantic + RRF 后加 rerank trace、proof count、时间/新鲜度/主体权重</li>
+      <li>加"召回解释"：为什么这条排第一，为什么另一条被压低</li>
+      <li>加"反召回测试"：泛泛问题不能注入私密记忆</li>
+    </ul>
+  </div>
+</section>
+
+<section>
   <h2>2026-05-21 — P0: Memory Experience Lab 完成</h2>
 
   <div class="entry decision">

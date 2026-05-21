@@ -142,11 +142,11 @@ flowchart TD
 
 1. 接入外部 LLM api 可以使用下面的：
 	1. Minimax：
-		API KEY：`sk-cp-jvKCeyzVQXK07RxGbhXGQYvG-xNn15Qka3xsgw-u96uOjOX76lbYCWRNacliLnJb3SDKn_g0a9LqVFyDPtNE5BQ8dZfHRJpspGtrjoLsqL17rDSoq_SRcAE`
+		API KEY：`REDACTED_MINIMAX_KEY`
 		请求地址：`https://api.minimaxi.com/anthropic`
 		模型名称：`MiniMax-M2.7-highspeed`
 	2. Deepseek：
-		API KEY：`sk-fc317932bbdf405aaa1c3bdb33fddbd7`
+		API KEY：`REDACTED_DEEPSEEK_KEY`
 		请求地址：`https://api.deepseek.com/anthropic`
 		模型名称：`deepseek-v4-flash`
 2. 需要了解的背景知识：先前构建私人助理功能的所有 spec 都存放在项目下的 docx/spec 路径

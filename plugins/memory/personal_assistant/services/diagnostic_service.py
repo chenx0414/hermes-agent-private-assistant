@@ -26,7 +26,19 @@ def _diagnostic_dataclass_to_dict(value: Any) -> dict[str, Any] | None:
 
 
 def _diagnostic_result_to_dict(result: Any) -> dict[str, Any]:
-    """Serialize a MemorySearchResult without exposing raw internals."""
+    """Serialize a MemorySearchResult with full score breakdown and recall explanation."""
+    match_reasons = list(getattr(result, "match_reasons", ()) or ())
+    score = getattr(result, "score", 0)
+    semantic_score = getattr(result, "semantic_score", None)
+    importance = getattr(result, "importance", 0)
+    confidence = getattr(result, "confidence", 0)
+    recorded_at = getattr(result, "recorded_at", None)
+
+    # Score breakdown
+    breakdown = _compute_score_breakdown(result, score, semantic_score, match_reasons)
+    proof_count = _compute_proof_count(match_reasons, semantic_score, result)
+    explanation = _generate_recall_explanation(score, breakdown, match_reasons, result)
+
     return {
         "stream_id": getattr(result, "stream_id", None),
         "version_id": getattr(result, "version_id", None),
@@ -36,10 +48,177 @@ def _diagnostic_result_to_dict(result: Any) -> dict[str, Any]:
         "category_code": getattr(result, "category_code", None),
         "title": getattr(result, "title", ""),
         "summary": getattr(result, "summary", ""),
-        "score": getattr(result, "score", 0),
-        "match_reasons": list(getattr(result, "match_reasons", ()) or ()),
-        "semantic_score": getattr(result, "semantic_score", None),
+        "score": score,
+        "match_reasons": match_reasons,
+        "semantic_score": semantic_score,
+        "importance": importance,
+        "confidence": confidence,
+        "recorded_at": str(recorded_at) if recorded_at else None,
+        "proof_count": proof_count,
+        "score_breakdown": breakdown,
+        "recall_explanation": explanation,
     }
+
+
+def _compute_score_breakdown(
+    result: Any,
+    score: float,
+    semantic_score: float | None,
+    match_reasons: list[str],
+) -> dict[str, float]:
+    """Decompose a result's score into estimated component contributions.
+
+    Reconstructs the scoring formula from retriever.py _score_result():
+      base  = person_exact(50) + related_person(45) + relation(40) +
+              category_explicit(35)/inferred(15) + mode(25/20) +
+              title(25) + summary(20) + content(20) +
+              importance(importance/10*2) + confidence(confidence*2)
+      fts   = max(1.0, 30.0 / fts_rank) if fts match
+      sem   = max(0, (sem_score - 0.35) * 100) if semantic match
+      entity = entity_boost * 30 if entity match
+    """
+    components: dict[str, float] = {}
+
+    # Estimated structural/match components
+    has_subject_person = bool(getattr(result, "subject_person_id", None) or getattr(result, "subject_person_ids", None))
+    has_related_person = bool(getattr(result, "related_person_id", None))
+    has_fts = "fts" in match_reasons
+    has_semantic = "semantic" in match_reasons and semantic_score is not None
+    has_subject_match = "subject_person" in match_reasons
+    has_relation = "relationship" in match_reasons
+    has_category = "category" in match_reasons
+    has_title = "title" in match_reasons
+    has_summary = "summary" in match_reasons
+    has_content = "content" in match_reasons
+
+    # Estimate base contributions
+    est_base = 0.0
+    if has_subject_person:
+        est_base += 50.0 if has_subject_match else 25.0
+    if has_related_person:
+        est_base += 45.0
+    if has_relation:
+        est_base += 40.0
+    if has_category:
+        est_base += 35.0
+    if has_title:
+        est_base += 25.0
+    if has_summary:
+        est_base += 20.0
+    if has_content:
+        est_base += 20.0
+    components["base_match"] = round(est_base, 1)
+
+    # FTS contribution
+    if has_fts:
+        # If FTS matched, estimate its contribution as the non-base portion
+        fts_contribution = max(1.0, score - est_base - (components.get("semantic_boost", 0)))
+        components["fts_boost"] = round(max(0, min(fts_contribution, 30.0)), 1)
+    else:
+        components["fts_boost"] = 0.0
+
+    # Semantic contribution
+    if has_semantic and isinstance(semantic_score, (int, float)):
+        sem_boost = max(0.0, (semantic_score - 0.35) * 100)
+        components["semantic_boost"] = round(min(sem_boost, 50.0), 1)
+    else:
+        components["semantic_boost"] = 0.0
+
+    # Importance contribution
+    imp = getattr(result, "importance", 0) or 0
+    components["importance_contrib"] = round(float(imp) / 10 * 2, 1)
+
+    # Confidence contribution
+    conf = getattr(result, "confidence", 0) or 0
+    components["confidence_contrib"] = round(float(conf) * 2, 1)
+
+    components["estimated_total"] = round(
+        components["base_match"]
+        + components["fts_boost"]
+        + components["semantic_boost"]
+        + components["importance_contrib"]
+        + components["confidence_contrib"],
+        1,
+    )
+
+    return components
+
+
+def _compute_proof_count(
+    match_reasons: list[str],
+    semantic_score: float | None,
+    result: Any,
+) -> int:
+    """Count distinct evidence sources that support this result.
+
+    Each match reason type counts as one proof source. Semantic match
+    above threshold adds another.
+    """
+    # Each distinct match reason is one proof source
+    proof_sources = set(match_reasons)
+
+    # High-quality semantic match adds an extra proof
+    if semantic_score is not None and semantic_score >= 0.6:
+        proof_sources.add("strong_semantic")
+
+    # Having a subject person adds a proof
+    if getattr(result, "subject_person_id", None):
+        proof_sources.add("has_subject")
+
+    return len(proof_sources)
+
+
+def _generate_recall_explanation(
+    score: float,
+    breakdown: dict[str, float],
+    match_reasons: list[str],
+    result: Any,
+) -> str:
+    """Generate a human-readable explanation of why this result was ranked as it was.
+
+    Explains positive contributors (why ranked high) and missing signals (why could be lower).
+    """
+    positive: list[str] = []
+    negative: list[str] = []
+
+    base = breakdown.get("base_match", 0)
+    if base >= 50:
+        positive.append(f"强主体匹配(+{base:.0f})")
+    elif base >= 20:
+        positive.append(f"部分匹配(+{base:.0f})")
+
+    fts = breakdown.get("fts_boost", 0)
+    if fts > 0:
+        positive.append(f"全文搜索命中(+{fts:.0f})")
+    else:
+        negative.append("未命中全文搜索")
+
+    sem = breakdown.get("semantic_boost", 0)
+    if sem > 0:
+        positive.append(f"语义相似(+{sem:.0f})")
+    else:
+        negative.append("无语义匹配")
+
+    if "subject_person" in match_reasons:
+        positive.append("人物关联")
+    if "category" in match_reasons:
+        positive.append("类别匹配")
+    if "title" in match_reasons:
+        positive.append("标题匹配")
+
+    parts: list[str] = []
+    if positive:
+        parts.append("正向信号: " + "、".join(positive))
+    if negative:
+        parts.append("缺失信号: " + "、".join(negative))
+    if not parts:
+        parts.append("弱匹配 — 仅基线召回")
+
+    category = getattr(result, "category_code", "") or ""
+    if category:
+        parts.insert(0, f"[{category}]")
+
+    return f"Score={score:.1f}: " + " | ".join(parts)
 
 
 class DiagnosticService:

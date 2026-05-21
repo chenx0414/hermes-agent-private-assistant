@@ -26,6 +26,45 @@
 <h1>Personal Assistant Memory Implementation Notes</h1>
 
 <section>
+  <h2>2026-05-21 — P2: 召回质量强化 完成</h2>
+
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>分数分解在诊断层暴露，不改变评分逻辑</h3>
+    <p>在 <code>_diagnostic_result_to_dict()</code> 中新增 <code>score_breakdown</code>、<code>proof_count</code>、<code>recall_explanation</code> 三个字段，基于现有 match_reasons 和 score 反向推导组件贡献。</p>
+    <p><strong>Why</strong>: 保持召回管道稳定。分数分解用于诊断透明度，不改变实际排序逻辑。参照 neural-memory 的 ConfidenceScore.components 模式。</p>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>S形新鲜度衰减: 1/(1+age/30)</h3>
+    <p>在 <code>MemoryInjectionPolicy.filter_results()</code> 的排序阶段应用新鲜度乘数。半衰期30天，90天旧记忆降至~0.25。</p>
+    <p><strong>Why</strong>: S形衰减在近期更平滑（避免昨天和前天差异过大），参照 neural-memory 的 freshness 公式。不改变 score 本身（frozen dataclass），而是在排序时通过 (result, adjusted_score) 元组应用。</p>
+  </div>
+
+  <div class="entry tradeoff">
+    <span class="tag tradeoff">Tradeoff</span>
+    <h3>召回解释使用模板化文本 vs LLM生成</h3>
+    <p>基于评分组件的确定性规则生成中文解释（正向信号 + 缺失信号），而非调用LLM。</p>
+    <p><strong>优势</strong>: 零延迟、零成本、结果稳定可测试。</p>
+    <p><strong>代价</strong>: 解释不如LLM自然，但诊断场景更看重准确性和可复现性。</p>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Test Record</span>
+    <h3>P2 测试结果</h3>
+    <table>
+      <tr><th>指标</th><th>结果</th></tr>
+      <tr><td>新测试</td><td><code>test_recall_quality.py</code> — 26个测试(7个测试类)</td></tr>
+      <tr><td>全仓库</td><td>2460 passed, 0 skipped, 0 failed</td></tr>
+      <tr><td>分数分解验证</td><td>base_match=50, fts_boost=30, confidence=1.6 → estimated=81.6 (actual=87.6)</td></tr>
+      <tr><td>新鲜度衰减</td><td>now=1.0, 30d=0.5, 90d=0.25, 单调递减</td></tr>
+      <tr><td>反召回测试</td><td>greeting/help/chat均不注入, targeted正确注入</td></tr>
+    </table>
+  </div>
+</section>
+
+<section>
   <h2>2026-05-21 — P1: 真实 Hermes 体验质量测试升级 完成</h2>
 
   <div class="entry decision">

@@ -472,12 +472,19 @@ class MemoryInjectionPolicy:
                 seen.add(r.stream_id)
                 deduped.append(r)
 
-        # Sort by score desc, importance desc, recorded_at desc, stream_id asc (spec section 8.6)
-        deduped.sort(
-            key=lambda x: (-x.score, -x.importance, x.recorded_at or "", x.stream_id)
+        # Apply freshness decay to each result's score before sorting
+        # Create a list of (result, adjusted_score) tuples to avoid mutating frozen dataclass
+        scored: list[tuple[Any, float]] = []
+        for r in deduped:
+            freshness = self._freshness_multiplier(r.recorded_at)
+            scored.append((r, r.score * freshness))
+
+        # Sort by adjusted score desc, then importance desc, recorded_at desc
+        scored.sort(
+            key=lambda x: (-x[1], -x[0].importance, x[0].recorded_at or "", x[0].stream_id)
         )
 
-        return deduped
+        return [r for r, _ in scored]
 
     def _has_text_or_fts_match(self, r: MemorySearchResult, resolution: MemoryQueryResolution) -> bool:
         """Check if result has text or FTS match reason.
@@ -513,6 +520,41 @@ class MemoryInjectionPolicy:
             or resolution.mode == "relationship"
             or resolution.mode == "person_overview"
         )
+
+    def _freshness_multiplier(
+        self, recorded_at: str | None, half_life_days: float = 30.0
+    ) -> float:
+        """Compute sigmoid freshness multiplier based on memory age.
+
+        Formula: freshness = 1.0 / (1.0 + age_days / half_life_days)
+
+        A memory recorded today gets multiplier ~1.0. A memory from 30 days
+        ago gets ~0.5. A memory from 90 days ago gets ~0.25.
+
+        This helps surface recent memories while still allowing old but
+        important memories to appear (unlike a hard cutoff).
+        """
+        if not recorded_at:
+            return 1.0
+        try:
+            from datetime import datetime, timezone
+
+            # Parse ISO-format timestamp
+            dt_str = str(recorded_at).replace("Z", "+00:00")
+            if "T" in dt_str:
+                recorded_dt = datetime.fromisoformat(dt_str)
+            else:
+                # Simple date string, assume midnight UTC
+                recorded_dt = datetime.strptime(dt_str[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+
+            now = datetime.now(timezone.utc)
+            age_seconds = (now - recorded_dt).total_seconds()
+            age_days = max(0.0, age_seconds / 86400.0)
+
+            freshness = 1.0 / (1.0 + age_days / half_life_days)
+            return round(freshness, 4)
+        except (ValueError, TypeError):
+            return 1.0
 
     def _is_generic_query(self, query: str) -> bool:
         """Check if query is mostly generic/stopwords with no substantive content.

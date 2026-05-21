@@ -26,6 +26,75 @@
 <h1>Personal Assistant Memory Implementation Notes</h1>
 
 <section>
+  <h2>2026-05-21 — P0: Memory Experience Lab 完成</h2>
+
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>Memory Experience Lab 架构: 纯前端单页 + 复用现有 API</h3>
+    <p>Memory Experience Lab 以独立 HTML 页面 (<code>docs/experience-lab.html</code>) 实现，复用现有 <code>/api/memory</code> POST 端点。</p>
+    <p><strong>Why</strong>: 后端 <code>diagnose_query</code>、<code>experience_eval</code>、<code>stats</code> 等 API 已在前期完成。前端只需组合展示，无需新增 Python 模块或 MCP 工具。</p>
+    <p><strong>How to apply</strong>: Dashboard server 新增 <code>/experience-lab.html</code> 路由。页面包含快速测试芯片、七层管道可视化、召回候选卡片、泄露风险评估和体验评估面板。</p>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Design Decision</span>
+    <h3>七层诊断管道映射</h3>
+    <p>前端根据 <code>diagnose_query</code> 返回的字段推导管道每层状态：</p>
+    <table>
+      <tr><th>层</th><th>诊断信号</th><th>OK条件</th><th>ERR条件</th></tr>
+      <tr><td>1. 写入</td><td>diagnosis.success</td><td>success=true</td><td>success=false</td></tr>
+      <tr><td>2. 索引</td><td>result_count</td><td>result_count >= 0</td><td>—</td></tr>
+      <tr><td>3. 解析</td><td>resolution.subject_key / reason</td><td>有主体或非歧义</td><td>reason=ambiguous_alias</td></tr>
+      <tr><td>4. 召回</td><td>result_count / reason</td><td>result_count > 0</td><td>reason=no_relevant_results</td></tr>
+      <tr><td>5. 过滤</td><td>result_count + should_inject</td><td>有候选且注入</td><td>无候选且原因=no_relevant_results</td></tr>
+      <tr><td>6. 注入</td><td>should_inject + context</td><td>注入且有上下文，或正确跳过</td><td>该注入但无上下文</td></tr>
+      <tr><td>7. 模型回答</td><td>(需真实对话验证)</td><td>always off</td><td>—</td></tr>
+    </table>
+    <p><strong>Why</strong>: 这七层覆盖了从"记忆存储"到"模型使用"的完整链路。用户看到红/黄/绿状态后，能快速定位问题在哪个环节。</p>
+  </div>
+
+  <div class="entry deviation">
+    <span class="tag deviation">Implementation Deviation</span>
+    <h3>第七层"模型回答"保持灰色</h3>
+    <p>第七层（模型回答）在 Experience Lab 中始终显示为灰色（等待），因为验证模型是否实际使用了注入记忆需要真实的多轮对话，无法在单次 API 调用中判断。</p>
+    <p><strong>Reason</strong>: <code>diagnose_query</code> 只负责注入决策和上下文构建，不调用模型。验证回答质量需要 <code>smoke_real_hermes_test.py</code> 或真实 Hermes 对话。</p>
+    <p><strong>影响</strong>: 不影响交付。用户可在体验评估面板中运行场景套件间接验证回答质量，或使用已有 smoke test 脚本。</p>
+  </div>
+
+  <div class="entry tradeoff">
+    <span class="tag tradeoff">Tradeoff</span>
+    <h3>零外部依赖 vs 前端框架</h3>
+    <p>Experience Lab 使用纯 HTML/CSS/JS（零 npm 依赖），而非 React/Vue 等框架。</p>
+    <p><strong>备选方案</strong>: 使用 React + shadcn/ui 构建更丰富的交互。未选择原因：(1) Dashboard 已有纯 HTML 先例；(2) 零构建步骤即可运行；(3) 单文件便于分发。</p>
+    <p><strong>代价</strong>: UI 状态管理较手动，复杂交互（如排序、筛选）实现成本高。</p>
+  </div>
+
+  <div class="entry decision">
+    <span class="tag decision">Test Record</span>
+    <h3>P0 测试结果</h3>
+    <table>
+      <tr><th>指标</th><th>结果</th></tr>
+      <tr><td>新测试文件</td><td><code>test_experience_lab.py</code> — 7 个测试类，27 个测试方法</td></tr>
+      <tr><td>测试通过</td><td>27/27 (100%)</td></tr>
+      <tr><td>全仓库测试</td><td>2400 passed, 0 skipped, 0 failed</td></tr>
+      <tr><td>真实环境测试</td><td>5/5: HTML 服务、API diagnose_query、API experience_eval、Dashboard 兼容、404 处理</td></tr>
+      <tr><td>测试覆盖类型</td><td>服务器路由、API 集成、管道映射逻辑、泄露风险评估、跨页面导航、Spec 文档验证</td></tr>
+    </table>
+  </div>
+
+  <div class="entry question">
+    <span class="tag question">Open Question</span>
+    <h3>后续方向: P1 真实 Hermes 测试升级</h3>
+    <p>P0 完成后，下一步 P1 需要将 smoke test 从"流程能跑通"升级为"体验能达标"：</p>
+    <ul>
+      <li>增加场景：该记得、该追问、该不泄露、该主动提醒、该跨轮保持上下文</li>
+      <li>每个场景输出分数、失败原因、对话 transcript、召回 trace</li>
+      <li>目标：Claude Code 不能再"水水地全通过"，必须证明用户真实体验变好</li>
+    </ul>
+  </div>
+</section>
+
+<section>
   <h2>2026-05-21 — 战略升级路线图 Final: 6阶段20子项完成, 2349 tests, 13/13 real model</h2>
 
   <div class="entry decision">

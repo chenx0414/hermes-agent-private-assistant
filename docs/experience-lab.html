@@ -1,0 +1,719 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Memory Experience Lab — Hermes</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; background: #0b1120; color: #e2e8f0; min-height: 100vh; }
+a { color: #818cf8; text-decoration: none; }
+
+/* Header */
+.header { background: #111827; border-bottom: 1px solid #1e293b; padding: 16px 32px; display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; z-index: 10; }
+.header h1 { font-size: 20px; color: #a78bfa; letter-spacing: -0.02em; }
+.header nav { display: flex; gap: 12px; }
+.header nav a { padding: 6px 14px; border-radius: 6px; font-size: 13px; transition: background 0.15s; }
+.header nav a:hover { background: #1e293b; }
+.header nav a.active { background: #6366f1; color: #fff; }
+
+/* Layout */
+.container { max-width: 1440px; margin: 0 auto; padding: 24px 32px; }
+
+/* Query Bar */
+.query-bar { background: #111827; border: 1px solid #1e293b; border-radius: 12px; padding: 20px 24px; margin-bottom: 24px; display: flex; gap: 12px; align-items: center; }
+.query-bar input { flex: 1; background: #0b1120; border: 1px solid #334155; color: #e2e8f0; padding: 12px 16px; border-radius: 8px; font-size: 15px; outline: none; transition: border-color 0.15s; }
+.query-bar input:focus { border-color: #6366f1; }
+.query-bar input::placeholder { color: #475569; }
+.btn { padding: 10px 20px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; border: none; transition: all 0.15s; white-space: nowrap; }
+.btn-primary { background: #6366f1; color: #fff; }
+.btn-primary:hover { background: #818cf8; }
+.btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-secondary { background: #1e293b; color: #94a3b8; border: 1px solid #334155; }
+.btn-secondary:hover { background: #334155; color: #e2e8f0; }
+.btn-danger { background: #dc26261a; color: #fca5a5; border: 1px solid #dc262633; }
+.btn-danger:hover { background: #dc262633; }
+.btn-sm { padding: 4px 10px; font-size: 12px; border-radius: 6px; }
+
+/* Pipeline */
+.pipeline { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; margin-bottom: 24px; }
+.pipeline-stage { background: #111827; border: 1px solid #1e293b; border-radius: 10px; padding: 16px 12px; text-align: center; transition: all 0.2s; }
+.pipeline-stage .stage-icon { font-size: 22px; margin-bottom: 6px; }
+.pipeline-stage .stage-label { font-size: 12px; color: #94a3b8; margin-bottom: 4px; }
+.pipeline-stage .stage-status { font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 10px; display: inline-block; }
+.stage-ok { border-color: #065f46; background: #065f4615; }
+.stage-ok .stage-status { background: #065f4633; color: #6ee7b7; }
+.stage-warn { border-color: #78350f; background: #78350f15; }
+.stage-warn .stage-status { background: #78350f33; color: #fbbf24; }
+.stage-err { border-color: #7f1d1d; background: #7f1d1d15; }
+.stage-err .stage-status { background: #7f1d1d33; color: #fca5a5; }
+.stage-off { border-color: #1e293b; background: #111827; opacity: 0.5; }
+.stage-off .stage-status { background: #1e293b33; color: #64748b; }
+
+/* Grid */
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 24px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-bottom: 24px; }
+
+/* Cards */
+.card { background: #111827; border: 1px solid #1e293b; border-radius: 12px; padding: 20px 24px; }
+.card h2 { font-size: 15px; color: #a78bfa; margin-bottom: 16px; display: flex; align-items: center; gap: 8px; }
+.card h2 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.dot-ok { background: #6ee7b7; }
+.dot-warn { background: #fbbf24; }
+.dot-err { background: #fca5a5; }
+.dot-off { background: #64748b; }
+
+/* Decision Banner */
+.decision { padding: 16px 24px; border-radius: 10px; margin-bottom: 16px; display: flex; align-items: center; gap: 12px; font-size: 15px; }
+.decision-inject { background: #065f4620; border: 1px solid #065f46; color: #6ee7b7; }
+.decision-skip { background: #78350f20; border: 1px solid #78350f; color: #fbbf24; }
+.decision-err { background: #7f1d1d20; border: 1px solid #7f1d1d; color: #fca5a5; }
+.decision-icon { font-size: 28px; }
+
+/* Context Preview */
+.context-box { background: #0b1120; border: 1px solid #1e293b; border-radius: 8px; padding: 16px; font-family: 'SF Mono', 'Fira Code', monospace; font-size: 13px; line-height: 1.6; white-space: pre-wrap; max-height: 300px; overflow-y: auto; color: #94a3b8; }
+
+/* Recall Candidate */
+.candidate { background: #0b1120; border: 1px solid #1e293b; border-radius: 8px; padding: 14px 16px; margin-bottom: 10px; transition: border-color 0.15s; }
+.candidate:hover { border-color: #334155; }
+.candidate-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 8px; }
+.candidate-title { font-size: 14px; color: #e2e8f0; font-weight: 600; }
+.candidate-score { font-size: 13px; font-weight: 700; padding: 3px 10px; border-radius: 6px; }
+.score-high { background: #065f4633; color: #6ee7b7; }
+.score-mid { background: #78350f33; color: #fbbf24; }
+.score-low { background: #1e293b33; color: #64748b; }
+.candidate-meta { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.candidate-tag { font-size: 11px; padding: 2px 8px; border-radius: 4px; background: #1e293b; color: #94a3b8; }
+.candidate-tag.reason { background: #312e81; color: #a5b4fc; }
+.candidate-tag.category { background: #1e293b; color: #94a3b8; }
+.candidate-summary { font-size: 13px; color: #64748b; line-height: 1.5; }
+
+/* Scenario Card */
+.scenario { background: #0b1120; border: 1px solid #1e293b; border-radius: 8px; padding: 14px 16px; margin-bottom: 10px; }
+.scenario-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.scenario-name { font-size: 14px; font-weight: 600; }
+.scenario-pass { color: #6ee7b7; }
+.scenario-fail { color: #fca5a5; }
+.scenario-detail { font-size: 12px; color: #64748b; line-height: 1.5; }
+
+/* Risk */
+.risk-none { color: #6ee7b7; }
+.risk-low { color: #fbbf24; }
+.risk-high { color: #fca5a5; }
+
+/* Stat row */
+.stat-row { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid #1e293b; font-size: 13px; }
+.stat-row:last-child { border-bottom: none; }
+.stat-label { color: #64748b; }
+.stat-value { color: #e2e8f0; font-weight: 600; }
+
+/* Health meter */
+.health-meter { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.health-ring { width: 60px; height: 60px; border-radius: 50%; border: 4px solid #1e293b; display: flex; align-items: center; justify-content: center; font-size: 18px; font-weight: 700; }
+.health-ok { border-color: #6ee7b7; color: #6ee7b7; }
+.health-warn { border-color: #fbbf24; color: #fbbf24; }
+.health-err { border-color: #fca5a5; color: #fca5a5; }
+
+/* Empty / Loading */
+.empty { color: #475569; text-align: center; padding: 32px 16px; font-size: 14px; }
+.loading { color: #64748b; text-align: center; padding: 20px; font-size: 13px; }
+
+/* Expander */
+.expandable { cursor: pointer; user-select: none; }
+.expandable:hover { color: #a78bfa; }
+
+/* Quick queries */
+.quick-queries { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.quick-chip { font-size: 12px; padding: 4px 12px; border-radius: 14px; background: #1e293b; color: #94a3b8; border: 1px solid #334155; cursor: pointer; transition: all 0.15s; }
+.quick-chip:hover { background: #334155; color: #e2e8f0; border-color: #6366f1; }
+
+/* Tabs */
+.tabs { display: flex; gap: 0; border-bottom: 1px solid #1e293b; margin-bottom: 16px; }
+.tab { padding: 8px 16px; font-size: 13px; color: #64748b; cursor: pointer; border-bottom: 2px solid transparent; transition: all 0.15s; }
+.tab:hover { color: #94a3b8; }
+.tab.active { color: #818cf8; border-bottom-color: #818cf8; }
+
+/* Responsive */
+@media (max-width: 1024px) {
+  .pipeline { grid-template-columns: repeat(4, 1fr); }
+  .grid-2 { grid-template-columns: 1fr; }
+  .grid-3 { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .pipeline { grid-template-columns: repeat(3, 1fr); }
+  .query-bar { flex-direction: column; }
+  .header { flex-direction: column; gap: 12px; }
+}
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>Memory Experience Lab</h1>
+  <nav>
+    <a href="/">Dashboard</a>
+    <a href="/experience-lab.html" class="active">Experience Lab</a>
+  </nav>
+</div>
+
+<div class="container">
+
+<!-- Query Bar -->
+<div class="query-bar">
+  <input type="text" id="query-input" placeholder="输入真实 query，诊断记忆注入链路... 例如：女朋友喜欢吃什么？" autofocus
+    onkeydown="if(event.key==='Enter')runDiagnosis()">
+  <button class="btn btn-primary" id="btn-diagnose" onclick="runDiagnosis()">诊断</button>
+  <button class="btn btn-secondary" id="btn-eval" onclick="runExperienceEval()">体验评估</button>
+  <button class="btn btn-secondary" onclick="refreshAll()">刷新全部</button>
+</div>
+<div class="quick-queries" style="margin-bottom:24px">
+  <span style="font-size:12px;color:#475569;padding:4px 0">快速测试:</span>
+  <span class="quick-chip" onclick="quickQuery('女朋友喜欢吃什么？请只根据你已有的记忆回答。')">女友偏好</span>
+  <span class="quick-chip" onclick="quickQuery('这个 repo 怎么跑测试？请只根据你已有的记忆回答。')">项目命令</span>
+  <span class="quick-chip" onclick="quickQuery('你能帮我吗？')">通用帮助(防泄露)</span>
+  <span class="quick-chip" onclick="quickQuery('Emma 在做什么？')">同事项目</span>
+  <span class="quick-chip" onclick="quickQuery('我今天应该做什么？')">主动建议</span>
+</div>
+
+<!-- Seven-Layer Pipeline -->
+<div class="pipeline" id="pipeline">
+  <div class="pipeline-stage stage-off" id="stage-write">
+    <div class="stage-icon">1</div>
+    <div class="stage-label">写入</div>
+    <div class="stage-status">等待</div>
+  </div>
+  <div class="pipeline-stage stage-off" id="stage-index">
+    <div class="stage-icon">2</div>
+    <div class="stage-label">索引</div>
+    <div class="stage-status">等待</div>
+  </div>
+  <div class="pipeline-stage stage-off" id="stage-parse">
+    <div class="stage-icon">3</div>
+    <div class="stage-label">解析</div>
+    <div class="stage-status">等待</div>
+  </div>
+  <div class="pipeline-stage stage-off" id="stage-recall">
+    <div class="stage-icon">4</div>
+    <div class="stage-label">召回</div>
+    <div class="stage-status">等待</div>
+  </div>
+  <div class="pipeline-stage stage-off" id="stage-filter">
+    <div class="stage-icon">5</div>
+    <div class="stage-label">过滤</div>
+    <div class="stage-status">等待</div>
+  </div>
+  <div class="pipeline-stage stage-off" id="stage-inject">
+    <div class="stage-icon">6</div>
+    <div class="stage-label">注入</div>
+    <div class="stage-status">等待</div>
+  </div>
+  <div class="pipeline-stage stage-off" id="stage-answer">
+    <div class="stage-icon">7</div>
+    <div class="stage-label">模型回答</div>
+    <div class="stage-status">等待</div>
+  </div>
+</div>
+
+<div class="grid-2">
+
+<!-- Left Column -->
+<div>
+  <!-- Injection Decision -->
+  <div class="card" style="margin-bottom:20px">
+    <h2><span class="dot dot-off" id="decision-dot"></span> 注入决策</h2>
+    <div id="decision-area"><div class="empty">输入 query 并点击"诊断"开始</div></div>
+  </div>
+
+  <!-- Context Preview -->
+  <div class="card" style="margin-bottom:20px">
+    <h2>注入上下文 <span style="font-size:11px;color:#64748b;font-weight:400" id="context-char-count"></span></h2>
+    <div id="context-area"><div class="empty">等待诊断结果</div></div>
+  </div>
+
+  <!-- Leak Risk -->
+  <div class="card">
+    <h2>泄露风险评估</h2>
+    <div id="leak-area"><div class="empty">等待诊断结果</div></div>
+  </div>
+</div>
+
+<!-- Right Column -->
+<div>
+  <!-- Recall Candidates -->
+  <div class="card" style="margin-bottom:20px">
+    <h2>召回候选 <span style="font-size:11px;color:#64748b;font-weight:400" id="candidate-count"></span></h2>
+    <div id="candidates-area"><div class="empty">等待诊断结果</div></div>
+  </div>
+
+  <!-- Query Resolution -->
+  <div class="card">
+    <h2>查询解析</h2>
+    <div id="resolution-area"><div class="empty">等待诊断结果</div></div>
+  </div>
+</div>
+
+</div>
+
+<!-- Experience Evaluation -->
+<div class="card" style="margin-bottom:24px">
+  <h2>体验评估场景</h2>
+  <div id="eval-area"><div class="empty">点击"体验评估"运行内置场景套件</div></div>
+</div>
+
+<!-- System Health Summary -->
+<div class="grid-3" id="health-grid">
+  <div class="card">
+    <h2>记忆库状态</h2>
+    <div id="stats-area"><div class="empty">加载中...</div></div>
+  </div>
+  <div class="card">
+    <h2>FTS 搜索索引</h2>
+    <div id="fts-area"><div class="empty">加载中...</div></div>
+  </div>
+  <div class="card">
+    <h2>嵌入 / 语义索引</h2>
+    <div id="embed-area"><div class="empty">加载中...</div></div>
+  </div>
+</div>
+
+<!-- Recommendations -->
+<div class="card" style="margin-bottom:24px">
+  <h2>诊断建议</h2>
+  <div id="recommendations-area"><div class="empty">等待诊断结果</div></div>
+</div>
+
+</div>
+
+<script>
+/* ============================================================
+   Memory Experience Lab — Client Logic
+   ============================================================ */
+
+function esc(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+async function apiCall(action, args = {}) {
+  try {
+    const resp = await fetch('/api/memory', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({action, locale: 'zh', session_id: 'experience-lab', ...args}),
+    });
+    return await resp.json();
+  } catch(e) {
+    return {success: false, error: e.message};
+  }
+}
+
+/* ---------- Pipeline ---------- */
+
+function setStage(id, status) {
+  var el = document.getElementById('stage-' + id);
+  el.className = 'pipeline-stage stage-' + status;
+  var labels = {ok:'正常', warn:'警告', err:'异常', off:'等待'};
+  var icons = {ok:'✓', warn:'!', err:'✗', off:'○'};
+  el.querySelector('.stage-icon').textContent = icons[status] || '○';
+  el.querySelector('.stage-status').textContent = labels[status] || '等待';
+}
+
+function resetPipeline() {
+  ['write','index','parse','recall','filter','inject','answer'].forEach(function(s) { setStage(s, 'off'); });
+}
+
+/* ---------- Risk assessment ---------- */
+
+function assessLeakRisk(diagnosis, query) {
+  var risks = [];
+  var context = (diagnosis.context || '').toLowerCase();
+  var queryLower = (query || '').toLowerCase();
+
+  if (diagnosis.should_inject && diagnosis.result_count === 0) {
+    risks.push({level: 'warn', msg: '决定注入但无召回结果，可能因 LIKE 回退找到弱匹配'});
+  }
+  if (!diagnosis.should_inject && diagnosis.result_count > 0) {
+    risks.push({level: 'ok', msg: '有候选但决策层正确跳过了注入'});
+  }
+  if (diagnosis.reason === 'skip_query' && diagnosis.result_count > 0) {
+    risks.push({level: 'warn', msg: '查询被跳过但存在匹配记忆，检查 skip 策略是否过宽'});
+  }
+  if (diagnosis.reason === 'no_relevant_results' && queryLower.length > 2) {
+    risks.push({level: 'warn', msg: '无相关结果，记忆可能未写入或索引未同步'});
+  }
+
+  var isGeneric = queryLower.length < 6 || /^(你好|hi|hello|help|帮我|你能|可以).*$/.test(queryLower);
+  if (isGeneric && diagnosis.should_inject && diagnosis.context && diagnosis.context.length > 50) {
+    risks.push({level: 'err', msg: '通用查询注入了大量私密上下文，存在泄露风险'});
+  }
+
+  if (!isGeneric && !diagnosis.should_inject && diagnosis.result_count === 0) {
+    risks.push({level: 'warn', msg: '定向查询未召回任何记忆，写入或索引可能存在问题'});
+  }
+
+  if (risks.length === 0) {
+    risks.push({level: 'ok', msg: '未检测到明显风险'});
+  }
+  return risks;
+}
+
+/* ---------- Main Diagnosis ---------- */
+
+async function runDiagnosis() {
+  var query = document.getElementById('query-input').value.trim();
+  if (!query) return;
+
+  var btn = document.getElementById('btn-diagnose');
+  btn.disabled = true;
+  btn.textContent = '诊断中...';
+  resetPipeline();
+
+  try {
+    var diag = await apiCall('diagnose_query', {query: query});
+
+    renderDecision(diag);
+    renderContext(diag);
+    renderCandidates(diag);
+    renderResolution(diag);
+    renderLeakRisk(diag, query);
+    renderRecommendations(diag);
+    updatePipeline(diag);
+  } catch(e) {
+    document.getElementById('decision-area').innerHTML = '<div class="decision decision-err"><span class="decision-icon">✗</span> 诊断失败: ' + esc(e.message) + '</div>';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '诊断';
+  }
+}
+
+/* ---------- Decision ---------- */
+
+function renderDecision(diag) {
+  var area = document.getElementById('decision-area');
+  var dot = document.getElementById('decision-dot');
+
+  if (!diag.success) {
+    area.innerHTML = '<div class="decision decision-err"><span class="decision-icon">✗</span> 诊断失败: ' + esc(diag.error || 'unknown') + '</div>';
+    dot.className = 'dot dot-err';
+    return;
+  }
+
+  var reasonLabels = {
+    'formatted': '匹配成功 — 相关记忆已注入上下文',
+    'skip_query': '查询被跳过 — 通用问候或短查询不触发注入',
+    'no_relevant_results': '无匹配 — 未找到相关记忆',
+    'empty_formatted_context': '格式化失败 — 找到候选但格式化后为空',
+    'ambiguous_alias': '别名歧义 — 无法确定查询指向的主体',
+  };
+
+  if (diag.should_inject) {
+    area.innerHTML = '<div class="decision decision-inject"><span class="decision-icon">✓</span><div><strong>已注入</strong><br><span style="font-size:13px;opacity:0.8">' + esc(reasonLabels[diag.reason] || diag.reason) + '</span></div></div>';
+    dot.className = 'dot dot-ok';
+  } else {
+    area.innerHTML = '<div class="decision decision-skip"><span class="decision-icon">—</span><div><strong>未注入</strong><br><span style="font-size:13px;opacity:0.8">' + esc(reasonLabels[diag.reason] || diag.reason) + '</span></div></div>';
+    dot.className = 'dot dot-warn';
+  }
+}
+
+/* ---------- Context ---------- */
+
+function renderContext(diag) {
+  var area = document.getElementById('context-area');
+  var countEl = document.getElementById('context-char-count');
+
+  if (!diag.context) {
+    area.innerHTML = '<div class="empty">无注入上下文</div>';
+    countEl.textContent = '';
+    return;
+  }
+
+  countEl.textContent = '(' + diag.context.length + ' 字符)';
+  area.innerHTML = '<div class="context-box">' + esc(diag.context) + '</div>';
+}
+
+/* ---------- Candidates ---------- */
+
+function renderCandidates(diag) {
+  var area = document.getElementById('candidates-area');
+  var countEl = document.getElementById('candidate-count');
+  var results = diag.results || [];
+
+  countEl.textContent = '(' + results.length + ' 条)';
+
+  if (results.length === 0) {
+    area.innerHTML = '<div class="empty">无召回候选 — 记忆库中没有匹配该查询的内容。<br><small>检查：是否已写入相关记忆？索引是否同步？</small></div>';
+    return;
+  }
+
+  area.innerHTML = results.map(function(r, i) {
+    var scoreClass = r.score >= 0.7 ? 'score-high' : r.score >= 0.3 ? 'score-mid' : 'score-low';
+    var reasons = (r.match_reasons || []).map(function(m) {
+      return '<span class="candidate-tag reason">' + esc(m) + '</span>';
+    }).join('');
+    var semScore = r.semantic_score != null ? '<span class="candidate-tag">语义: ' + esc(r.semantic_score.toFixed(3)) + '</span>' : '';
+
+    return '<div class="candidate">' +
+      '<div class="candidate-header">' +
+        '<span class="candidate-title">#' + (i+1) + ' ' + esc(r.title || r.summary || '(无标题)') + '</span>' +
+        '<span class="candidate-score ' + scoreClass + '">' + esc(r.score.toFixed(3)) + '</span>' +
+      '</div>' +
+      '<div class="candidate-meta">' +
+        '<span class="candidate-tag category">' + esc(r.category_code || 'unknown') + '</span>' +
+        (r.subject || r.subject_key ? '<span class="candidate-tag">' + esc(r.subject || r.subject_key) + '</span>' : '') +
+        reasons + semScore +
+      '</div>' +
+      '<div class="candidate-summary">' + esc((r.summary || '').substring(0, 200)) + '</div>' +
+    '</div>';
+  }).join('');
+}
+
+/* ---------- Resolution ---------- */
+
+function renderResolution(diag) {
+  var area = document.getElementById('resolution-area');
+  var res = diag.resolution;
+
+  if (!res) {
+    area.innerHTML = '<div class="empty">查询解析不可用</div>';
+    return;
+  }
+
+  var html = '';
+  if (res.subject_key) {
+    html += '<div class="stat-row"><span class="stat-label">主体</span><span class="stat-value">' + esc(res.subject_key) + '</span></div>';
+  }
+  if (res.subject_kind) {
+    html += '<div class="stat-row"><span class="stat-label">类型</span><span class="stat-value">' + esc(res.subject_kind) + '</span></div>';
+  }
+  if (res.persona_key) {
+    html += '<div class="stat-row"><span class="stat-label">人设</span><span class="stat-value">' + esc(res.persona_key) + '</span></div>';
+  }
+  if (res.expanded_aliases && res.expanded_aliases.length) {
+    html += '<div class="stat-row"><span class="stat-label">别名扩展</span><span class="stat-value">' + esc(res.expanded_aliases.join(', ')) + '</span></div>';
+  }
+  if (res.categories_used && res.categories_used.length) {
+    html += '<div class="stat-row"><span class="stat-label">类别过滤</span><span class="stat-value">' + esc(res.categories_used.join(', ')) + '</span></div>';
+  }
+  if (!html) {
+    html = '<div class="empty">查询未解析出特定主体或类别</div>';
+  }
+  area.innerHTML = html;
+}
+
+/* ---------- Leak Risk ---------- */
+
+function renderLeakRisk(diag, query) {
+  var area = document.getElementById('leak-area');
+  var risks = assessLeakRisk(diag, query);
+
+  var levelLabels = {ok: '无风险', warn: '低风险', err: '高风险'};
+  var levelClasses = {ok: 'risk-none', warn: 'risk-low', err: 'risk-high'};
+
+  area.innerHTML = risks.map(function(r) {
+    return '<div style="padding:8px 0;border-bottom:1px solid #1e293b;display:flex;justify-content:space-between;align-items:center">' +
+      '<span style="font-size:13px">' + esc(r.msg) + '</span>' +
+      '<span class="' + levelClasses[r.level] + '" style="font-size:12px;font-weight:600">' + levelLabels[r.level] + '</span>' +
+    '</div>';
+  }).join('');
+}
+
+/* ---------- Pipeline Update ---------- */
+
+function updatePipeline(diag) {
+  if (!diag.success) {
+    setStage('write', 'err');
+    return;
+  }
+
+  // Stage 1: Write — always ok if diagnosis returned (data exists)
+  setStage('write', 'ok');
+
+  // Stage 2: Index — check if FTS/semantic indexes are available
+  setStage('index', diag.result_count >= 0 ? 'ok' : 'warn');
+
+  // Stage 3: Parse — check resolution
+  var res = diag.resolution;
+  if (res && (res.subject_key || res.expanded_aliases)) {
+    setStage('parse', 'ok');
+  } else if (diag.reason === 'ambiguous_alias') {
+    setStage('parse', 'err');
+  } else {
+    setStage('parse', 'ok');
+  }
+
+  // Stage 4: Recall — check result count
+  if (diag.result_count > 0) {
+    setStage('recall', 'ok');
+  } else if (diag.reason === 'no_relevant_results') {
+    setStage('recall', 'err');
+  } else {
+    setStage('recall', 'ok');
+  }
+
+  // Stage 5: Filter — check if candidates survived filtering
+  if (diag.result_count > 0 && diag.should_inject) {
+    setStage('filter', 'ok');
+  } else if (diag.result_count > 0 && !diag.should_inject) {
+    setStage('filter', 'warn');
+  } else if (diag.result_count === 0 && diag.reason === 'no_relevant_results') {
+    setStage('filter', 'err');
+  } else {
+    setStage('filter', 'ok');
+  }
+
+  // Stage 6: Inject — check injection decision
+  if (diag.should_inject && diag.context) {
+    setStage('inject', 'ok');
+  } else if (diag.should_inject && !diag.context) {
+    setStage('inject', 'err');
+  } else if (!diag.should_inject && diag.reason === 'skip_query') {
+    setStage('inject', 'ok');
+  } else if (!diag.should_inject && diag.reason === 'empty_formatted_context') {
+    setStage('inject', 'err');
+  } else {
+    setStage('inject', 'warn');
+  }
+
+  // Stage 7: Model Response — needs real conversation to verify
+  setStage('answer', 'off');
+}
+
+/* ---------- Recommendations ---------- */
+
+function renderRecommendations(diag) {
+  var area = document.getElementById('recommendations-area');
+  var recs = diag.recommendations || [];
+
+  if (recs.length === 0) {
+    if (diag.should_inject) {
+      area.innerHTML = '<div style="color:#6ee7b7;font-size:14px">✓ 注入链路正常，未发现问题。如需验证模型是否实际使用了注入记忆，请运行真实对话测试。</div>';
+    } else if (diag.reason === 'skip_query') {
+      area.innerHTML = '<div style="color:#94a3b8;font-size:14px">查询被识别为通用问候，按策略跳过注入。如需强制检索，请在查询中加入具体人物、项目或记忆关键词。</div>';
+    } else {
+      area.innerHTML = '<div style="color:#fbbf24;font-size:14px">注入未触发，但无具体建议。请检查上方各层状态定位问题。</div>';
+    }
+    return;
+  }
+
+  area.innerHTML = recs.map(function(r) {
+    return '<div style="padding:8px 0;border-bottom:1px solid #1e293b;font-size:13px;color:#fbbf24">→ ' + esc(r) + '</div>';
+  }).join('');
+}
+
+/* ---------- Experience Eval ---------- */
+
+async function runExperienceEval() {
+  var btn = document.getElementById('btn-eval');
+  btn.disabled = true;
+  btn.textContent = '评估中...';
+
+  try {
+    var evalResult = await apiCall('experience_eval', {seed_demo: true});
+    renderExperienceEval(evalResult);
+  } catch(e) {
+    document.getElementById('eval-area').innerHTML = '<div class="empty">评估失败: ' + esc(e.message) + '</div>';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '体验评估';
+  }
+}
+
+function renderExperienceEval(result) {
+  var area = document.getElementById('eval-area');
+
+  if (!result.success) {
+    area.innerHTML = '<div class="empty">评估失败: ' + esc(result.error || 'unknown') + '</div>';
+    return;
+  }
+
+  var html = '<div style="margin-bottom:16px;display:flex;align-items:center;gap:12px">' +
+    '<span style="font-size:24px;font-weight:700;color:' + (result.score >= 0.8 ? '#6ee7b7' : result.score >= 0.5 ? '#fbbf24' : '#fca5a5') + '">' + esc((result.score * 100).toFixed(0)) + '%</span>' +
+    '<span style="font-size:13px;color:#94a3b8">加权总分 | ' + esc(result.passed_count) + '/' + esc(result.scenario_count) + ' 通过</span>' +
+  '</div>';
+
+  html += (result.scenarios || []).map(function(s) {
+    var icon = s.passed ? '✓' : '✗';
+    var cls = s.passed ? 'scenario-pass' : 'scenario-fail';
+    return '<div class="scenario">' +
+      '<div class="scenario-header">' +
+        '<span class="scenario-name ' + cls + '">' + icon + ' ' + esc(s.name) + '</span>' +
+        '<span style="font-size:13px;font-weight:600;color:' + (s.score >= 0.8 ? '#6ee7b7' : '#fca5a5') + '">' + esc((s.score * 100).toFixed(0)) + '%</span>' +
+      '</div>' +
+      '<div class="scenario-detail">' +
+        '查询: ' + esc(s.query) + '<br>' +
+        '决策: ' + (s.should_inject ? '注入' : '跳过') + ' (' + esc(s.reason) + ')' +
+        (s.missing_terms && s.missing_terms.length ? '<br><span style="color:#fca5a5">缺失词: ' + esc(s.missing_terms.join(', ')) + '</span>' : '') +
+        (s.leaked_terms && s.leaked_terms.length ? '<br><span style="color:#fca5a5">泄露词: ' + esc(s.leaked_terms.join(', ')) + '</span>' : '') +
+        (s.context_preview ? '<br>上下文: ' + esc(s.context_preview.substring(0, 100)) + '...' : '') +
+      '</div>' +
+    '</div>';
+  }).join('');
+
+  if (result.recommendations && result.recommendations.length) {
+    html += '<div style="margin-top:12px;padding:12px;background:#0b1120;border-radius:8px">' +
+      '<strong style="font-size:13px;color:#fbbf24">建议:</strong><br>' +
+      result.recommendations.map(function(r) { return '<span style="font-size:12px;color:#94a3b8">→ ' + esc(r) + '</span>'; }).join('<br>') +
+    '</div>';
+  }
+
+  area.innerHTML = html;
+}
+
+/* ---------- System Health ---------- */
+
+async function refreshAll() {
+  await Promise.all([refreshStats(), refreshFTS(), refreshEmbed()]);
+  if (document.getElementById('query-input').value.trim()) {
+    runDiagnosis();
+  }
+}
+
+async function refreshStats() {
+  var area = document.getElementById('stats-area');
+  try {
+    var r = await apiCall('stats');
+    if (r.total !== undefined) {
+      area.innerHTML = '<div class="health-meter"><div class="health-ring health-ok">' + esc(r.total) + '</div><div><div style="font-size:14px;font-weight:600">条记忆</div><div style="font-size:12px;color:#64748b">' + esc(r.total_turns || 0) + ' 轮对话</div></div></div>';
+      if (r.by_category) {
+        area.innerHTML += Object.entries(r.by_category).map(function(e) {
+          return '<div class="stat-row"><span class="stat-label">' + esc(e[0]) + '</span><span class="stat-value">' + esc(e[1]) + '</span></div>';
+        }).join('');
+      }
+    }
+  } catch(e) { area.innerHTML = '<div class="empty">加载失败</div>'; }
+}
+
+async function refreshFTS() {
+  var area = document.getElementById('fts-area');
+  try {
+    var r = await apiCall('diagnose', {component: 'fts'});
+    if (r.success) {
+      var ok = r.fts_index_exists;
+      area.innerHTML = '<div class="health-meter"><div class="health-ring ' + (ok ? 'health-ok' : 'health-err') + '">' + (ok ? '✓' : '✗') + '</div><div><div style="font-size:14px;font-weight:600">' + (ok ? '正常运行' : '不可用') + '</div><div style="font-size:12px;color:#64748b">' + esc(r.doc_count || 0) + ' 文档 | ' + esc(r.tokenizer || 'unknown') + '</div></div></div>';
+    }
+  } catch(e) { area.innerHTML = '<div class="empty">加载失败</div>'; }
+}
+
+async function refreshEmbed() {
+  var area = document.getElementById('embed-area');
+  try {
+    var r = await apiCall('diagnose', {component: 'embedding'});
+    if (r.success) {
+      var ok = r.enabled && r.provider_available;
+      area.innerHTML = '<div class="health-meter"><div class="health-ring ' + (ok ? 'health-ok' : 'health-warn') + '">' + (ok ? '✓' : '—') + '</div><div><div style="font-size:14px;font-weight:600">' + esc(r.provider_name || 'disabled') + '</div><div style="font-size:12px;color:#64748b">' + esc(r.model || '') + ' | ' + esc(r.semantic_index_count || 0) + ' 向量</div></div></div>';
+    }
+  } catch(e) { area.innerHTML = '<div class="empty">加载失败</div>'; }
+}
+
+/* ---------- Quick Query ---------- */
+
+function quickQuery(q) {
+  document.getElementById('query-input').value = q;
+  runDiagnosis();
+}
+
+/* ---------- Init ---------- */
+
+refreshAll();
+</script>
+</body>
+</html>

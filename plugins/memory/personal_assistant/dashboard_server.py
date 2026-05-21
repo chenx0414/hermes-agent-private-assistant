@@ -33,6 +33,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._serve_file(dashboard_path, "text/html")
             else:
                 self._json({"error": "dashboard.html not found"}, 404)
+        elif path == "/experience-lab.html":
+            lab_path = Path(__file__).parent.parent.parent.parent / "docs" / "experience-lab.html"
+            if lab_path.exists():
+                self._serve_file(lab_path, "text/html")
+            else:
+                self._json({"error": "experience-lab.html not found"}, 404)
         elif path == "/api/memory":
             self._json({"error": "Use POST for API calls"}, 405)
         else:
